@@ -202,18 +202,42 @@ _SIGALGS = (0x0403, 0x0503, 0x0603, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x06
 HRR_RANDOM = bytes.fromhex("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C")
 
 
+_P256_SHARE = None
+
+
+def _p256_share():
+    """A real P-256 public key for key_share: a server that does not take x25519
+    checks the point it is given (random bytes would be refused)."""
+    global _P256_SHARE
+    if _P256_SHARE is None:
+        try:
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric import ec
+            _P256_SHARE = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+                serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        except Exception:
+            _P256_SHARE = b""
+    return _P256_SHARE
+
+
 def client_hello(version: int, suites, sni: str = "", compression=False, alpn=None) -> bytes:
-    """One ClientHello record offering `suites` at `version` (TLS 1.3 through
-    supported_versions, as a real client does)."""
+    """One ClientHello record offering `suites` at `version`, shaped like a real
+    client's: TLS 1.3 through supported_versions with x25519 and P-256 key shares;
+    up to TLS 1.2 the renegotiation_info extension (never together with the SCSV,
+    which only SSL 3.0 gets); padded past 512 bytes (RFC 7685) because some TLS
+    stacks drop a ClientHello of 256-511 bytes."""
     tls13 = version >= TLS13
     legacy = TLS12 if tls13 else version
     sid = os.urandom(32) if tls13 else b""
     body = _u16(legacy) + os.urandom(32) + _u8(len(sid)) + sid
-    codes = list(suites)
-    if not tls13 and SCSV_RENEG not in codes:
+    codes = [c for c in suites if c != SCSV_RENEG]
+    if version == SSL3:
         codes.append(SCSV_RENEG)
     body += _vec16(b"".join(_u16(c) for c in codes))
     body += b"\x02\x01\x00" if compression else b"\x01\x00"
+    if version == SSL3:                                                     # SSL 3.0 servers may not parse extensions
+        hs = b"\x01" + _u24(len(body)) + body
+        return b"\x16" + _u16(SSL3) + _vec16(hs)
     ext = b""
     if sni:
         host = sni.encode("idna")
@@ -231,16 +255,29 @@ def client_hello(version: int, suites, sni: str = "", compression=False, alpn=No
     if tls13:
         ext += _ext(43, b"\x02" + _u16(TLS13))                              # supported_versions
         ext += _ext(45, b"\x01\x01")                                        # psk_key_exchange_modes
-        ext += _ext(51, _vec16(_u16(0x001D) + _vec16(os.urandom(32))))     # key_share x25519
+        shares = _u16(0x001D) + _vec16(os.urandom(32))                     # x25519 (any 32 bytes are a key)
+        p256 = _p256_share()
+        if p256:
+            shares += _u16(0x0017) + _vec16(p256)
+        ext += _ext(51, _vec16(shares))
     else:
         ext += _ext(0xFF01, b"\x00")                                        # renegotiation_info
+    # RFC 7685 padding: a ClientHello body of 256-511 bytes is padded to 512
+    size = 4 + len(body) + 2 + len(ext)
+    if 256 <= size < 512:
+        ext += _ext(21, b"\x00" * max(0, 512 - size - 4))
     body += _vec16(ext)
     hs = b"\x01" + _u24(len(body)) + body
-    rec_ver = SSL3 if version == SSL3 else TLS10
-    return b"\x16" + _u16(rec_ver) + _vec16(hs)
+    return b"\x16" + _u16(TLS10) + _vec16(hs)
 
 
 # ------------------------------------------------------------------ reading the answer
+ALERTS = {10: "unexpected_message", 20: "bad_record_mac", 40: "handshake_failure", 42: "bad_certificate",
+          47: "illegal_parameter", 50: "decode_error", 51: "decrypt_error", 70: "protocol_version",
+          71: "insufficient_security", 80: "internal_error", 86: "inappropriate_fallback", 90: "user_canceled",
+          109: "missing_extension", 112: "unrecognized_name", 116: "certificate_required"}
+
+
 class Answer:
     def __init__(self):
         self.ok = False                 # a ServerHello came back
@@ -317,6 +354,7 @@ def hello(ip, port, version, suites, sni="", timeout=5.0, compression=False, alp
                 body = _recv(s, ln, deadline)
                 if ctype == 21:                                           # alert
                     a.alert = (body[0], body[1]) if len(body) >= 2 else (2, 0)
+                    a.error = "alert " + ALERTS.get(a.alert[1], str(a.alert[1]))
                     return a
                 if ctype != 22:                                           # TLS 1.3 encrypted records, CCS: done
                     return a
@@ -535,12 +573,88 @@ def _http(ip, port, sni, timeout):
 
 
 # ------------------------------------------------------------------ the scan
+_OSSL_VERSIONS = (("TLS 1.3", "TLSv1_3"), ("TLS 1.2", "TLSv1_2"), ("TLS 1.1", "TLSv1_1"), ("TLS 1.0", "TLSv1"))
+
+
+def _ossl_handshake(ip, port, sni, timeout, lo=None, hi=None, ciphers="ALL:COMPLEMENTOFALL"):
+    """One normal handshake with the local OpenSSL: (protocol, cipher code) or (None, error)."""
+    import warnings
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            ctx.set_ciphers(ciphers + ":@SECLEVEL=0")
+            if lo:
+                ctx.minimum_version = getattr(ssl.TLSVersion, lo)
+            if hi:
+                ctx.maximum_version = getattr(ssl.TLSVersion, hi)
+    except (ssl.SSLError, ValueError, AttributeError) as e:
+        return None, f"not available here ({e})"
+    try:
+        with socket.create_connection((ip, port), timeout=timeout) as so:
+            with ctx.wrap_socket(so, server_hostname=sni or None) as t:
+                name = t.cipher()[0] if t.cipher() else ""
+                code = next((c["id"] & 0xFFFF for c in ctx.get_ciphers() if c["name"] == name), None)
+                if code is None and t.version() == "TLSv1.3":
+                    code = {"TLS_AES_128_GCM_SHA256": 0x1301, "TLS_AES_256_GCM_SHA384": 0x1302,
+                            "TLS_CHACHA20_POLY1305_SHA256": 0x1303}.get(name)
+                return t.version(), code
+    except ssl.SSLError as e:
+        return None, (e.reason or str(e))[:120]
+    except OSError as e:
+        return None, str(e)[:120] or type(e).__name__
+
+
+def _openssl_scan(ip, port, sni, timeout, res):
+    """When the hand-built handshakes get no answer, test with the local OpenSSL:
+    the protocols it still speaks and every TLS 1.2-and-below suite it knows."""
+    errs, on = {}, []
+    for label, ver in _OSSL_VERSIONS:
+        got, info = _ossl_handshake(ip, port, sni, timeout, ver, ver)
+        if got:
+            on.append((label, ver, info))
+        else:
+            errs[label] = info
+    if not on:
+        return errs
+    res["engine"] = "openssl"
+    supported = {label for label, _, _ in on}
+    for p in res["protocols"]:
+        if p["name"] in supported:
+            p["supported"] = True
+    for label, ver, code in on:
+        if label == "TLS 1.3" and code:
+            res["ciphers"][label] = [suite_info(code)]
+    pre13 = [x for x in on if x[0] != "TLS 1.3"]
+    if pre13:
+        top_label, top_ver, _ = pre13[0]
+        base = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        try:
+            base.set_ciphers("ALL:COMPLEMENTOFALL:@SECLEVEL=0")
+        except ssl.SSLError:
+            pass
+        cands = [c for c in base.get_ciphers() if c.get("protocol") != "TLSv1.3"]
+
+        def one(c):
+            got, _ = _ossl_handshake(ip, port, sni, timeout, "TLSv1" if hasattr(ssl.TLSVersion, "TLSv1") else None,
+                                     "TLSv1_2", c["name"])
+            return c if got else None
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            ok = [c for c in ex.map(one, cands) if c]
+        res["ciphers"][top_label] = [suite_info(c["id"] & 0xFFFF) for c in ok]
+    res["note"] = ("The hand-built handshakes got no answer, so this result comes from the dashboard's own "
+                   "OpenSSL: SSL 3.0, export and RC4 suites could not be offered and are not tested, and the "
+                   "server's cipher order, renegotiation and downgrade checks are left out.")
+    return errs
+
+
 def scan(ip: str, port: int = 443, sni: str = "", timeout: float = 5.0, budget: float = 90.0) -> dict:
     t0 = time.time()
     pr = Prober(ip, port, sni, timeout, budget)
     res = {"target": {"ip": ip, "port": int(port), "sni": sni}, "started": t0, "protocols": [], "ciphers": {},
            "server_order": {}, "kx": {}, "features": {}, "cert": None, "chain": [], "trust": {}, "http": {},
-           "reachable": True, "error": ""}
+           "reachable": True, "error": "", "engine": "raw", "probe_errors": {}}
     # Can we reach it at all?
     try:
         socket.create_connection((ip, int(port)), timeout=timeout).close()
@@ -552,15 +666,37 @@ def scan(ip: str, port: int = 443, sni: str = "", timeout: float = 5.0, budget: 
 
     with ThreadPoolExecutor(max_workers=5) as ex:
         support = dict(zip(PROTO_ORDER, ex.map(pr.supports, PROTO_ORDER)))
-    if not any(ok for ok, _ in support.values()):
-        errs = {a.error for _, a in support.values() if a.error}
-        res["error"] = "The address answers but no TLS handshake succeeded" + (f" ({'; '.join(sorted(errs))[:200]})" if errs else "")
     first_ok = {}
     for v in PROTO_ORDER:
         ok, a = support[v]
         res["protocols"].append({"name": PROTO_NAMES[v], "supported": ok})
         if ok:
             first_ok[v] = a
+        else:
+            res["probe_errors"][PROTO_NAMES[v]] = a.error or ("answered with " + PROTO_NAMES.get(a.version, "another version")
+                                                              if a.ok else "no answer")
+    if not first_ok:
+        ossl_errs = _openssl_scan(ip, int(port), sni, timeout, res)
+        if res.get("engine") != "openssl":
+            res["error"] = ("The address answers on TCP, but no TLS handshake succeeded - neither the test's own "
+                            "handshakes nor the dashboard's OpenSSL got a server hello.")
+            res["openssl_errors"] = ossl_errs
+            hint = []
+            errs = " ".join(list(res["probe_errors"].values()) + list(ossl_errs.values())).lower()
+            if not sni:
+                hint.append("No host name was sent: if the virtual server uses SNI (or has no default certificate), "
+                            "enter the host name.")
+            if "unrecognized_name" in errs:
+                hint.append("The server does not know the host name sent - check the SNI certificates bound to it.")
+            if "reset" in errs or "closed" in errs or "no answer" in errs:
+                hint.append("The connection was closed without a TLS answer: a firewall, IPS or TLS-inspecting device "
+                            "on the way may cut it, or the address may not be the virtual server itself (NAT). Try "
+                            "connecting to the host name's address (DNS) instead.")
+            res["hints"] = hint
+            res["connections"] = pr.connections
+            res["duration"] = round(time.time() - t0, 1)
+            res.update(grade(res))
+            return res
 
     def per_version(v):
         got = pr.enumerate(v, first_ok[v])
@@ -609,7 +745,7 @@ def scan(ip: str, port: int = 443, sni: str = "", timeout: float = 5.0, budget: 
         f["fallback_scsv"] = None                                         # only one protocol: nothing to fall back to
 
     der = a12.certs if a12 and a12.certs else []
-    if not der and first_ok:
+    if not der and (first_ok or res.get("engine") == "openssl"):
         der = _tls_chain_fallback(ip, port, sni, timeout)
     res["cert"], res["chain"] = _cert_details(der)
     if res["cert"]:
@@ -627,8 +763,10 @@ def _finding(fid, severity, title, detail=""):
     return {"id": fid, "severity": severity, "title": title, "detail": detail}
 
 
-def grade(res: dict) -> dict:
-    """A letter grade, the three scores and every finding, from a scan result."""
+def grade(res: dict, mode: str = "scan") -> dict:
+    """A letter grade, the three scores and every finding, from a scan result.
+    mode='config': the result was made from a device's configuration, not a
+    connection - trust, headers and handshake features are not known."""
     if not res.get("reachable") or not any(p["supported"] for p in res.get("protocols", [])):
         return {"grade": "-", "score": {}, "caps": [], "findings": [
             _finding("scan.unreachable", "info", "Not tested", res.get("error") or "No TLS answer")]}
@@ -741,6 +879,10 @@ def grade(res: dict) -> dict:
         if cert.get("signature") in ("md5", "sha1"):
             findings.append(_finding("cert.sig_weak", "high", f"Certificate signed with {cert['signature'].upper()}"))
             cap("T", f"{cert['signature'].upper()} signature")
+        if mode == "config" and cert.get("self_signed"):
+            findings.append(_finding("cert.untrusted", "high", "Self-signed certificate",
+                                     "Clients outside your own CA's reach will not trust it."))
+            cap("T", "Self-signed certificate")
         if trust.get("trusted") is False:
             why = trust.get("error") or "not trusted"
             selfsig = cert.get("self_signed")
@@ -767,7 +909,14 @@ def grade(res: dict) -> dict:
                                  "Clients check revocation themselves - slower first connections."))
     # --- HTTP
     hsts = http.get("hsts") or {}
-    if http and not http.get("error"):
+    if http and not http.get("error") and mode == "config":
+        if not hsts.get("present"):
+            findings.append(_finding("http.hsts", "medium", "HSTS is off",
+                                     "Browsers may still try plain HTTP first (SSL stripping)."))
+        elif (hsts.get("max_age") or 0) < 15552000:
+            findings.append(_finding("http.hsts_short", "low", f"HSTS max-age is short ({hsts.get('max_age')} s)",
+                                     "Use at least 180 days (15552000)."))
+    elif http and not http.get("error"):
         if not hsts.get("present"):
             findings.append(_finding("http.hsts", "medium", "No HSTS header",
                                      "Browsers may still try plain HTTP first (SSL stripping)."))
@@ -782,7 +931,11 @@ def grade(res: dict) -> dict:
             findings.append(_finding("http.headers", "low", "Security headers missing", ", ".join(miss)))
 
     # --- total
-    score = round(proto * 0.3 + kx * 0.3 + cipher * 0.4)
+    if not bits and mode == "config":                                  # the cipher list could not be read
+        cipher = None
+        score = round((proto * 0.3 + kx * 0.3) / 0.6)
+    else:
+        score = round(proto * 0.3 + kx * 0.3 + cipher * 0.4)
     letter = "A" if score >= 80 else "B" if score >= 65 else "C" if score >= 50 else "D" if score >= 35 else "E" if score >= 20 else "F"
     rank = "A+ A A- B C D E F".split()
     for c in caps:
@@ -800,7 +953,7 @@ def grade(res: dict) -> dict:
     sev = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
     findings.sort(key=lambda f: sev.get(f["severity"], 9))
     return {"grade": "T" if trust_cap else letter, "grade_if_trusted": letter if trust_cap else None,
-            "score": {"protocol": round(proto), "key_exchange": round(kx), "cipher": round(cipher), "total": score},
+            "score": {"protocol": round(proto), "key_exchange": round(kx), "cipher": None if cipher is None else round(cipher), "total": score},
             "caps": caps, "findings": findings}
 
 

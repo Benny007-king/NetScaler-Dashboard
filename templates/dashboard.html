@@ -770,7 +770,7 @@
             <h2 class="text-lg font-semibold text-white">Virtual servers</h2>
             <button onclick="loadTls(true)" class="text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white hover:border-slate-400">Reload</button>
           </div>
-          <p class="text-xs text-slate-400 mb-3">SSL virtual servers with an address. The test connects from this dashboard to that address.</p>
+          <p class="text-xs text-slate-400 mb-3">Virtual servers that serve TLS. The Gateway is tested live, by connecting to it; the others are assessed from the NetScaler configuration.</p>
           <div id="tlsTargets" class="space-y-2 xl:max-h-[calc(100vh-16rem)] xl:overflow-y-auto pr-1"><div class="text-slate-500 text-sm py-6 text-center">Loading…</div></div>
         </div>
         <div id="tlsMain" class="glass-panel rounded-2xl p-6 min-h-[24rem]"><div class="text-slate-500 text-sm py-16 text-center">Pick a virtual server on the left.</div></div>
@@ -2666,7 +2666,9 @@ async function copyText(id, btn) {
 }
 
 // ===================================================================== TLS test
-const TLS = { for: null, targets: [], running: {}, sel: null, result: null, polls: {} };
+// The Gateway (and load balancing / content switching servers you mark as published)
+// are tested live; every other server is assessed from the NetScaler configuration.
+const TLS = { for: null, targets: [], running: {}, sel: null, view: 'live', result: null, config: null, polls: {} };
 
 async function loadTls(fresh) {
     TLS.for = state.instance;
@@ -2681,43 +2683,77 @@ async function loadTls(fresh) {
     Object.entries(TLS.running).forEach(([key, jid]) => pollTls(key, jid));
     if (!TLS.targets.find(t => t.key === TLS.sel)) TLS.sel = (TLS.targets.find(t => t.kind === 'gateway') || TLS.targets[0] || {}).key || null;
     renderTlsTargets();
-    if (TLS.sel) selectTls(TLS.sel);
-    else $('tlsMain').innerHTML = '<div class="text-slate-400 text-sm py-16 text-center">No SSL virtual server with an address on this appliance.</div>';
+    if (TLS.sel) selectTls(TLS.sel, TLS.view);
+    else $('tlsMain').innerHTML = '<div class="text-slate-400 text-sm py-16 text-center">No virtual server with TLS and an address on this appliance.</div>';
+}
+
+function tlsSpinner() {
+    return '<span class="grade grade-sm g-none"><svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg></span>';
+}
+
+function tlsTargetBtn(t) {
+    const run = TLS.running[t.key];
+    const g = t.live ? t.last?.grade : t.config?.grade;
+    const sub = t.live ? (run ? 'testing…' : (t.last?.when ? escapeHtml(t.last.when.slice(5)) : 'not tested')) : 'config';
+    return `<button type="button" class="tls-target ${t.key === TLS.sel ? 'active' : ''}" onclick="selectTls('${escapeHtml(t.key)}')">
+        ${run ? tlsSpinner() : gradeTile(g, 'sm')}
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm text-white font-medium truncate">${escapeHtml(t.name)}${t.published ? ' <span class="text-[10px] text-sky-300 border border-sky-500/30 rounded px-1 align-middle">published</span>' : ''}</span>
+          <span class="block text-[11px] text-slate-400 font-mono truncate">${escapeHtml(t.ip)}:${t.port} · ${escapeHtml(t.protocol || '')} · ${escapeHtml(KIND_LABEL[t.kind] || t.kind)}</span>
+        </span>
+        <span class="text-[10px] text-slate-500 text-right shrink-0">${sub}</span>
+      </button>`;
 }
 
 function renderTlsTargets() {
-    $('tlsTargets').innerHTML = TLS.targets.length ? TLS.targets.map(t => {
-        const run = TLS.running[t.key];
-        return `<button type="button" class="tls-target ${t.key === TLS.sel ? 'active' : ''}" onclick="selectTls('${escapeHtml(t.key)}')">
-            ${run ? '<span class="grade grade-sm g-none"><svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg></span>' : gradeTile(t.last?.grade, 'sm')}
-            <span class="min-w-0 flex-1">
-              <span class="block text-sm text-white font-medium truncate">${escapeHtml(t.name)}</span>
-              <span class="block text-[11px] text-slate-400 font-mono truncate">${escapeHtml(t.ip)}:${t.port} · ${escapeHtml(KIND_LABEL[t.kind] || t.kind)}</span>
-            </span>
-            <span class="text-[10px] text-slate-500 text-right shrink-0">${run ? 'testing…' : (t.last?.when ? escapeHtml(t.last.when.slice(5)) : 'not tested')}</span>
-          </button>`;
-    }).join('') : '<div class="text-slate-500 text-sm py-6 text-center">No SSL virtual server with an address.</div>';
+    const live = TLS.targets.filter(t => t.live), cfg = TLS.targets.filter(t => !t.live);
+    $('tlsTargets').innerHTML = (TLS.targets.length ? `
+        <div class="text-[11px] uppercase tracking-wider text-slate-500 mb-1.5">Live test</div>
+        <div class="space-y-2 mb-5">${live.length ? live.map(tlsTargetBtn).join('') : '<div class="text-xs text-slate-500">No Gateway virtual server with an address.</div>'}</div>
+        <div class="text-[11px] uppercase tracking-wider text-slate-500 mb-1">Load balancing and content switching</div>
+        <p class="text-[11px] text-slate-500 mb-2">Assessed from the NetScaler configuration. Open one and add it to the live test when it is published.</p>
+        <div class="space-y-2">${cfg.length ? cfg.map(tlsTargetBtn).join('') : '<div class="text-xs text-slate-500">None left &mdash; all are in the live test.</div>'}</div>`
+        : '<div class="text-slate-500 text-sm py-6 text-center">No virtual server with TLS and an address.</div>');
 }
 
-async function selectTls(key) {
+async function selectTls(key, view) {
     TLS.sel = key;
     renderTlsTargets();
     const t = TLS.targets.find(x => x.key === key);
     if (!t) return;
-    TLS.result = null;
+    TLS.view = t.live ? (view === 'config' ? 'config' : 'live') : 'config';
+    TLS.result = null; TLS.config = null;
     renderTlsMain(t);
-    if (t.last) {
+    if (TLS.view === 'config') {
+        const r = await getJSON(`/api/posture/tls/config?${qs({ key, node: state.node })}`);
+        if (TLS.sel !== key || TLS.view !== 'config') return;
+        TLS.config = r.ok ? r.data : { error: r.data.error || 'Could not be read.' };
+        renderTlsMain(t);
+    } else if (t.last) {
         const r = await getJSON(`/api/posture/tls/result?${qs({ key, node: state.node })}`);
-        if (r.ok && TLS.sel === key) { TLS.result = r.data; renderTlsMain(t); }
+        if (r.ok && TLS.sel === key && TLS.view === 'live') { TLS.result = r.data; renderTlsMain(t); }
     }
+}
+function setTlsView(view) { if (TLS.sel) selectTls(TLS.sel, view); }
+
+async function setPublished(on) {
+    const t = TLS.targets.find(x => x.key === TLS.sel);
+    if (!t) return;
+    const r = await getJSON('/api/posture/mark', { method: 'POST', body: JSON.stringify({ published: t.key, on }) });
+    if (!r.ok) { alert(r.data.error || 'Could not be saved.'); return; }
+    TLS.view = on ? 'live' : 'config';
+    if (REV.data) REV.for = null;                // exposure follows: a published server counts as internet-facing
+    await loadTls();
 }
 
 async function runTls() {
     const t = TLS.targets.find(x => x.key === TLS.sel);
     if (!t) return;
     const sni = ($('tlsSni')?.value || '').trim();
-    t.sni = sni;
-    const r = await getJSON(`/api/posture/tls/scan?${qs({ node: state.node })}`, { method: 'POST', body: JSON.stringify({ key: t.key, sni }) });
+    const connect = $('tlsConnect')?.value || 'vip';
+    t.sni = sni; t.connect = connect;
+    if (connect === 'dns' && !sni) { alert('Enter the host name to connect by DNS.'); return; }
+    const r = await getJSON(`/api/posture/tls/scan?${qs({ node: state.node })}`, { method: 'POST', body: JSON.stringify({ key: t.key, sni, connect }) });
     if (!r.ok) { alert(r.data.error || 'The test could not start.'); return; }
     TLS.running[t.key] = r.data.job;
     renderTlsTargets();
@@ -2737,16 +2773,18 @@ function pollTls(key, jid) {
         delete TLS.running[key];
         if (r.ok && r.data.state === 'failed') alert('The TLS test failed: ' + (r.data.error || 'unknown error'));
         const keep = TLS.sel;
+        TLS.view = 'live';
         await loadTls();
-        if (keep) selectTls(keep);
+        if (keep) selectTls(keep, 'live');
         if (REV.data) REV.for = null;            // the review shows the new grade next time
     }, 2000);
 }
 
 function tlsMeter(label, v) {
+    if (v === null || v === undefined) return `<div class="grid grid-cols-[8.5rem_1fr_2.5rem] items-center gap-3 text-sm"><span class="text-slate-300">${label}</span><span class="text-xs text-slate-500">not read</span><span></span></div>`;
     const c = v >= 80 ? '#10b981' : v >= 50 ? '#f59e0b' : '#ef4444';
     return `<div class="grid grid-cols-[8.5rem_1fr_2.5rem] items-center gap-3 text-sm"><span class="text-slate-300">${label}</span>
-        <div class="meter"><div style="width:${Math.max(2, v || 0)}%;background:${c}"></div></div><span class="text-right text-white font-semibold tabular-nums">${v ?? '–'}</span></div>`;
+        <div class="meter"><div style="width:${Math.max(2, v || 0)}%;background:${c}"></div></div><span class="text-right text-white font-semibold tabular-nums">${v}</span></div>`;
 }
 function yn(v, good) {
     if (v === null || v === undefined) return '<span class="text-slate-500">n/a</span>';
@@ -2754,59 +2792,115 @@ function yn(v, good) {
     return `<span class="${ok ? 'yes' : 'no'} font-medium">${v === true ? 'Yes' : v === false ? 'No' : escapeHtml(String(v))}</span>`;
 }
 
-function renderTlsMain(t) {
-    const res = TLS.result, run = TLS.running[t.key];
-    const head = `<div class="flex flex-wrap items-end justify-between gap-4 mb-6 pb-5 border-b border-slate-700/60">
-        <div class="min-w-0">
-          <div class="text-[11px] uppercase tracking-wider text-slate-500">${escapeHtml(KIND_LABEL[t.kind] || t.kind)} virtual server</div>
-          <h2 class="text-xl font-semibold text-white truncate">${escapeHtml(t.name)}</h2>
-          <div class="text-xs text-slate-400 font-mono mt-0.5">${escapeHtml(t.ip)}:${t.port}${t.state ? ' · ' + escapeHtml(t.state) : ''}</div>
-        </div>
-        <div class="flex flex-wrap items-end gap-2">
-          <div><label for="tlsSni" class="block text-[11px] text-slate-400 mb-1">Host name (SNI) &mdash; optional</label>
+function tlsHead(t) {
+    const run = TLS.running[t.key], res = TLS.result;
+    const seg = `<div class="inline-flex rounded-lg border border-slate-700 overflow-hidden text-xs" role="tablist" aria-label="View">
+        <button type="button" onclick="setTlsView('live')" ${t.live ? '' : 'disabled title="Add it to the live test first"'} class="px-3 py-1.5 ${TLS.view === 'live' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white disabled:opacity-40 disabled:hover:text-slate-300'}">Live test</button>
+        <button type="button" onclick="setTlsView('config')" class="px-3 py-1.5 ${TLS.view === 'config' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'}">Configuration</button></div>`;
+    const pub = t.kind === 'gateway' ? '' : (t.published
+        ? `<button type="button" onclick="setPublished(false)" class="text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white">Remove from the live test</button>`
+        : `<button type="button" onclick="setPublished(true)" class="text-xs px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white border border-sky-600" title="For a server that is published to clients: the test connects to it like the Gateway test">Add to the live test (published)</button>`);
+    let controls = '';
+    if (TLS.view === 'live') {
+        const connect = t.connect || res?.target?.connect || 'vip';
+        controls = `<div class="flex flex-wrap items-end gap-2 mt-4">
+          <div><label for="tlsSni" class="block text-[11px] text-slate-400 mb-1">Host name (SNI)</label>
             <input id="tlsSni" type="text" value="${escapeHtml(t.sni || res?.target?.sni || '')}" placeholder="gateway.example.com" spellcheck="false" autocomplete="off" class="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg py-2 px-3 w-64" onkeydown="if(event.key==='Enter')runTls()"></div>
+          <div><label for="tlsConnect" class="block text-[11px] text-slate-400 mb-1">Connect to</label>
+            <select id="tlsConnect" class="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg py-2 px-3">
+              <option value="vip" ${connect === 'vip' ? 'selected' : ''}>The virtual server address (${escapeHtml(t.ip)})</option>
+              <option value="dns" ${connect === 'dns' ? 'selected' : ''}>The host name&rsquo;s address (DNS)</option></select></div>
           <button onclick="runTls()" ${run ? 'disabled' : ''} class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2 rounded-lg font-medium">${run ? 'Testing… <span id="tlsElapsed"></span>' : (t.last ? 'Test again' : 'Run the test')}</button>
           ${res ? '<button onclick="exportTls()" class="bg-red-700 hover:bg-red-600 text-white text-sm px-4 py-2 rounded-lg border border-red-600">PDF</button>' : ''}
-        </div>
-      </div>`;
+        </div>`;
+    } else if (TLS.config && !TLS.config.error) {
+        controls = `<div class="flex flex-wrap items-end gap-2 mt-4"><button onclick="exportTls()" class="bg-red-700 hover:bg-red-600 text-white text-sm px-4 py-2 rounded-lg border border-red-600">PDF</button></div>`;
+    }
+    return `<div class="mb-6 pb-5 border-b border-slate-700/60">
+        <div class="flex flex-wrap items-start justify-between gap-4">
+          <div class="min-w-0">
+            <div class="text-[11px] uppercase tracking-wider text-slate-500">${escapeHtml(KIND_LABEL[t.kind] || t.kind)} virtual server</div>
+            <h2 class="text-xl font-semibold text-white truncate">${escapeHtml(t.name)}</h2>
+            <div class="text-xs text-slate-400 font-mono mt-0.5">${escapeHtml(t.ip)}:${t.port} · ${escapeHtml(t.protocol || '')}${t.state ? ' · ' + escapeHtml(t.state) : ''}</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">${pub}${seg}</div>
+        </div>${controls}</div>`;
+}
+
+function tlsFindings(list, prefix) {
+    return list.length ? `<h3 class="text-sm font-semibold text-white mb-2">Findings</h3><div class="space-y-2 mb-6">${list.map((f, i) => `
+        <div class="finding"><div class="flex flex-wrap items-center gap-2">${sevPill(f.severity)}<span class="text-white text-sm font-medium">${escapeHtml(f.title)}</span></div>
+          ${f.detail ? `<div class="text-xs text-slate-400 mt-1 break-words">${escapeHtml(f.detail)}</div>` : ''}
+          ${f.fix && f.fix.length ? `<details class="mt-1"><summary class="text-xs text-sky-300 cursor-pointer select-none">How to fix on the NetScaler</summary>${cmdBlock(f.fix, prefix + i)}</details>` : ''}</div>`).join('')}</div>`
+        : '<div class="text-emerald-300 text-sm mb-6">No findings.</div>';
+}
+
+function tlsSummary(res, sub) {
+    const g = res.grade, s = res.score || {};
+    const caps = (res.caps || []).filter(c => c.grade);
+    const counts = SEV_ORDER.map(sv => [sv, (res.findings || []).filter(f => f.severity === sv).length]).filter(x => x[1]);
+    return `<div class="grid grid-cols-1 lg:grid-cols-[auto_minmax(0,1fr)] gap-6 items-center mb-6">
+        <div class="flex items-center gap-4">${gradeTile(g === '?' ? '–' : g, 'lg')}
+          <div><div class="text-sm text-white font-semibold">${g === 'T' ? 'Not trusted' : g === '?' ? 'Not graded' : 'Overall rating'}</div>
+            ${res.grade_if_trusted ? `<div class="text-xs text-slate-300 mt-1">If the certificate were trusted: <b class="text-white">${escapeHtml(res.grade_if_trusted)}</b></div>` : ''}
+            <div class="text-[11px] text-slate-500 mt-1">${sub}</div>
+            <div class="flex flex-wrap gap-1 mt-2">${counts.map(([sv, n]) => `<span class="sev sev-${sv}">${n} ${SEV_LABEL[sv]}</span>`).join('')}</div></div></div>
+        <div class="space-y-2.5">${s.total !== undefined ? tlsMeter('Protocol support', s.protocol) + tlsMeter('Key exchange', s.key_exchange) + tlsMeter('Cipher strength', s.cipher) : ''}
+          ${caps.length ? `<div class="text-[11px] text-slate-400 pt-1">Grade capped: ${caps.map(c => `<span class="text-slate-200">${escapeHtml(c.why)}</span> (${escapeHtml(c.grade)})`).join(' · ')}</div>` : ''}</div>
+      </div>${res.note ? `<div class="text-xs text-slate-400 bg-slate-900/50 border border-slate-700/60 rounded-lg p-3 mb-6">${escapeHtml(res.note)}</div>` : ''}`;
+}
+
+function suitesTable(title, list, order) {
+    return `<div class="mb-4"><div class="text-xs text-slate-300 font-semibold mb-1">${escapeHtml(title)} <span class="text-slate-500 font-normal">· ${list.length} suites${order === true ? ' · server order' : order === false ? ' · client order' : ''}</span></div>
+      <div class="table-container"><table><thead><tr><th>Suite</th><th class="text-right">Bits</th><th>Key exchange</th><th>Forward secrecy</th><th>AEAD</th><th>Rating</th></tr></thead><tbody>
+      ${list.map(x => `<tr><td class="!py-1.5 font-mono text-xs text-white">${escapeHtml(x.name)} ${x.code ? `<span class="text-slate-500">${escapeHtml(x.code)}</span>` : ''}</td><td class="!py-1.5 text-right text-xs">${x.bits}</td><td class="!py-1.5 text-xs">${escapeHtml(x.kx)}</td>
+        <td class="!py-1.5 text-xs">${x.fs ? '<span class="yes">Yes</span>' : '<span class="no">No</span>'}</td><td class="!py-1.5 text-xs">${x.aead ? '<span class="yes">Yes</span>' : '<span class="meh">No</span>'}</td>
+        <td class="!py-1.5 text-xs"><span class="${x.strength === 'strong' ? 'yes' : x.strength === 'weak' ? 'meh' : 'no'} font-medium">${x.strength === 'strong' ? 'Strong' : x.strength === 'weak' ? 'Weak' : 'Insecure'}</span></td></tr>`).join('')}
+      </tbody></table></div></div>`;
+}
+
+function protoCard(protocols, title) {
+    return `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-3">${title}</div>
+        <table class="text-sm w-auto"><tbody>${(protocols || []).map(p => {
+            const good = p.name === 'TLS 1.2' || p.name === 'TLS 1.3';
+            return `<tr><td class="!p-1 !border-0 pr-6 text-slate-300">${escapeHtml(p.name)}</td><td class="!p-1 !border-0">${p.supported ? `<span class="${good ? 'yes' : 'no'} font-medium">Yes</span>` : `<span class="${p.name === 'TLS 1.2' ? 'no' : 'text-slate-500'}">No</span>`}</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+
+function renderTlsMain(t) {
+    if (TLS.view === 'config') return renderTlsConfig(t);
+    const res = TLS.result, run = TLS.running[t.key];
+    const head = tlsHead(t);
     if (run && !res) {
         $('tlsMain').innerHTML = head + `<div class="py-12 text-center text-slate-400 text-sm">Testing every protocol and cipher suite &mdash; usually 20&ndash;60 seconds.</div>`;
         return;
     }
     if (!res) {
-        $('tlsMain').innerHTML = head + `<div class="py-10 max-w-2xl mx-auto text-sm text-slate-400 space-y-3">
-            <p class="text-slate-300">Not tested yet. The test speaks TLS to <span class="font-mono">${escapeHtml(t.ip)}:${t.port}</span> the way SSL Labs does and grades it A+ to F:</p>
+        $('tlsMain').innerHTML = head + `<div class="py-6 max-w-2xl text-sm text-slate-400 space-y-3">
+            <p class="text-slate-300">Not tested yet. The test connects from this dashboard to <span class="font-mono">${escapeHtml(t.ip)}:${t.port}</span> &mdash; the address in the NetScaler configuration &mdash; or, with <em>Connect to: the host name&rsquo;s address</em>, to the address the host name resolves to (for a virtual server behind NAT). It grades the answer A+ to F like SSL Labs:</p>
             <ul class="list-disc pl-5 space-y-1"><li>every protocol from SSL 3.0 to TLS 1.3, and every cipher suite the server takes, in its order;</li>
             <li>the certificate and its chain, whether the public CAs trust it and whether it covers the host name;</li>
             <li>key exchange strength, secure renegotiation, compression, downgrade protection, OCSP stapling;</li>
             <li>HSTS and the security headers on one HTTPS request.</li></ul>
-            <p>It only starts handshakes (about 50&ndash;300 connections) and sends one GET request; nothing is changed. Give the public host name for the certificate name check.</p></div>`;
+            <p>The host name is sent as SNI &mdash; give the public name the clients use. Only handshakes and one GET; nothing is changed.</p></div>`;
         return;
     }
+    const dns = res.target?.connect === 'dns' ? ` · ${escapeHtml(res.target.sni)} → ${escapeHtml(res.target.ip)}` : ` · ${escapeHtml(res.target?.ip || '')}`;
     if (!res.reachable || res.grade === '-') {
-        $('tlsMain').innerHTML = head + `<div class="py-10 text-center"><div class="text-amber-300 font-medium">${escapeHtml(res.error || 'Not reachable')}</div>
-            <p class="text-xs text-slate-400 mt-2">The test runs from this dashboard: it needs to reach the virtual server&rsquo;s address on port ${t.port}.</p></div>`;
+        const pe = Object.entries(res.probe_errors || {}), oe = Object.entries(res.openssl_errors || {});
+        $('tlsMain').innerHTML = head + `<div class="py-4">
+            <div class="text-amber-300 font-medium">${escapeHtml(res.error || 'Not reachable')}</div>
+            <div class="text-[11px] text-slate-500 mt-1">${new Date(res.started * 1000).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false })}${dns}${res.target?.sni ? ' · SNI ' + escapeHtml(res.target.sni) : ' · no SNI'}</div>
+            ${(res.hints || []).length ? `<ul class="list-disc pl-5 mt-4 space-y-1 text-sm text-slate-300">${res.hints.map(h => `<li>${escapeHtml(h)}</li>`).join('')}</ul>` : ''}
+            ${pe.length ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-5">
+              <div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-2">The test&rsquo;s own handshakes</div>
+                <dl class="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1 text-xs">${pe.map(([p, e]) => `<dt class="text-slate-500">${escapeHtml(p)}</dt><dd class="text-slate-300 break-words">${escapeHtml(e)}</dd>`).join('')}</dl></div>
+              ${oe.length ? `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-2">The dashboard&rsquo;s OpenSSL</div>
+                <dl class="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1 text-xs">${oe.map(([p, e]) => `<dt class="text-slate-500">${escapeHtml(p)}</dt><dd class="text-slate-300 break-words">${escapeHtml(e)}</dd>`).join('')}</dl></div>` : ''}
+            </div>` : `<p class="text-xs text-slate-400 mt-3">The test runs from this dashboard: it needs to reach the address on port ${t.port}.</p>`}</div>`;
         return;
     }
-    const g = res.grade, s = res.score || {};
     const when = res.started ? new Date(res.started * 1000).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false }) : '';
-    const caps = (res.caps || []).filter(c => c.grade);
-    const fsort = (res.findings || []);
-    const counts = SEV_ORDER.map(sv => [sv, fsort.filter(f => f.severity === sv).length]).filter(x => x[1]);
-    const summary = `<div class="grid grid-cols-1 lg:grid-cols-[auto_minmax(0,1fr)] gap-6 items-center mb-6">
-        <div class="flex items-center gap-4">${gradeTile(g, 'lg')}
-          <div><div class="text-sm text-white font-semibold">${g === 'T' ? 'Not trusted' : 'Overall rating'}</div>
-            ${res.grade_if_trusted ? `<div class="text-xs text-slate-300 mt-1">If the certificate were trusted: <b class="text-white">${escapeHtml(res.grade_if_trusted)}</b></div>` : ''}
-            <div class="text-[11px] text-slate-500 mt-1">${escapeHtml(when)} · ${res.duration ?? '?'} s · ${res.connections ?? '?'} connections${res.by ? ' · by ' + escapeHtml(res.by) : ''}</div>
-            <div class="flex flex-wrap gap-1 mt-2">${counts.map(([sv, n]) => `<span class="sev sev-${sv}">${n} ${SEV_LABEL[sv]}</span>`).join('')}</div></div></div>
-        <div class="space-y-2.5">${tlsMeter('Protocol support', s.protocol)}${tlsMeter('Key exchange', s.key_exchange)}${tlsMeter('Cipher strength', s.cipher)}
-          ${caps.length ? `<div class="text-[11px] text-slate-400 pt-1">Grade capped: ${caps.map(c => `<span class="text-slate-200">${escapeHtml(c.why)}</span> (${escapeHtml(c.grade)})`).join(' · ')}</div>` : ''}</div>
-      </div>`;
-    const findings = fsort.length ? `<h3 class="text-sm font-semibold text-white mb-2">Findings</h3><div class="space-y-2 mb-6">${fsort.map((f, i) => `
-        <div class="finding"><div class="flex flex-wrap items-center gap-2">${sevPill(f.severity)}<span class="text-white text-sm font-medium">${escapeHtml(f.title)}</span></div>
-          ${f.detail ? `<div class="text-xs text-slate-400 mt-1 break-words">${escapeHtml(f.detail)}</div>` : ''}
-          ${f.fix && f.fix.length ? `<details class="mt-1"><summary class="text-xs text-sky-300 cursor-pointer select-none">How to fix on the NetScaler</summary>${cmdBlock(f.fix, 'tlsfix' + i)}</details>` : ''}</div>`).join('')}</div>`
-        : '<div class="text-emerald-300 text-sm mb-6">No findings.</div>';
+    const sub = `${escapeHtml(when)}${dns} · ${res.duration ?? '?'} s · ${res.connections ?? '?'} connections${res.by ? ' · by ' + escapeHtml(res.by) : ''}`;
     const c = res.cert || {}, tr = res.trust || {}, ft = res.features || {}, http = res.http || {}, hs = http.hsts || {};
     const certCard = `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-3">Certificate</div>
         <dl class="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-1.5 text-xs">
@@ -2820,17 +2914,13 @@ function renderTlsMain(t) {
           <dt class="text-slate-500">Name matches</dt><dd>${c.name_ok === null || c.name_ok === undefined ? '<span class="text-slate-500">no host name given</span>' : yn(c.name_ok)}</dd>
           <dt class="text-slate-500">Chain sent</dt><dd class="text-slate-300">${(res.chain || []).map(x => escapeHtml(x.subject)).join(' → ') || '—'}</dd>
         </dl></div>`;
-    const protoCard = `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-3">Protocols</div>
-        <table class="text-sm w-auto"><tbody>${(res.protocols || []).map(p => {
-            const good = (p.name === 'TLS 1.2' || p.name === 'TLS 1.3') ? true : false;
-            return `<tr><td class="!p-1 !border-0 pr-6 text-slate-300">${escapeHtml(p.name)}</td><td class="!p-1 !border-0">${p.supported ? `<span class="${good ? 'yes' : 'no'} font-medium">Yes</span>` : `<span class="${good && p.name === 'TLS 1.2' ? 'no' : 'text-slate-500'}">No</span>`}</td></tr>`; }).join('')}</tbody></table></div>`;
     const featCard = `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-3">Handshake</div>
         <dl class="grid grid-cols-[11rem_1fr] gap-x-3 gap-y-1.5 text-xs">
           <dt class="text-slate-500">Secure renegotiation</dt><dd>${yn(ft.secure_renegotiation, true)}</dd>
           <dt class="text-slate-500">TLS compression (CRIME)</dt><dd>${yn(ft.compression, false)}</dd>
-          <dt class="text-slate-500">Downgrade protection</dt><dd>${ft.fallback_scsv === null || ft.fallback_scsv === undefined ? '<span class="text-slate-500">not needed (one protocol)</span>' : yn(ft.fallback_scsv, true)}</dd>
+          <dt class="text-slate-500">Downgrade protection</dt><dd>${ft.fallback_scsv === null ? '<span class="text-slate-500">not needed (one protocol)</span>' : yn(ft.fallback_scsv, true)}</dd>
           <dt class="text-slate-500">OCSP stapling</dt><dd>${yn(ft.ocsp_stapling, true)}</dd>
-          <dt class="text-slate-500">Session tickets</dt><dd class="text-slate-300">${ft.session_tickets ? 'Yes' : 'No'}</dd>
+          <dt class="text-slate-500">Session tickets</dt><dd class="text-slate-300">${ft.session_tickets === undefined ? 'n/a' : ft.session_tickets ? 'Yes' : 'No'}</dd>
           <dt class="text-slate-500">Extended master secret</dt><dd>${yn(ft.extended_master_secret, true)}</dd>
           <dt class="text-slate-500">ALPN</dt><dd class="text-slate-300">${escapeHtml(ft.alpn || 'none')}</dd>
           ${Object.entries(res.kx || {}).map(([k, v]) => `<dt class="text-slate-500">Key exchange ${escapeHtml(k)}</dt><dd class="text-slate-300">${v.curve ? 'ECDHE ' + escapeHtml(v.curve) : 'DH ' + v.dh_bits + ' bits'}</dd>`).join('')}
@@ -2844,17 +2934,44 @@ function renderTlsMain(t) {
           ${['content-security-policy', 'x-frame-options', 'x-content-type-options', 'referrer-policy'].map(h => `<dt class="text-slate-500">${escapeHtml(h)}</dt><dd class="${hdr[h] ? 'text-slate-300' : 'text-slate-500'} break-all">${escapeHtml(hdr[h] ? hdr[h].slice(0, 90) : 'not sent')}</dd>`).join('')}
           ${hdr.location ? `<dt class="text-slate-500">Redirects to</dt><dd class="text-slate-300 break-all">${escapeHtml(hdr.location)}</dd>` : ''}
         </dl>`}</div>`;
-    const suites = Object.entries(res.ciphers || {}).map(([p, list]) => `
-        <div class="mb-4"><div class="text-xs text-slate-300 font-semibold mb-1">${escapeHtml(p)} <span class="text-slate-500 font-normal">· ${list.length} suites${res.server_order?.[p] === true ? ' · server order' : res.server_order?.[p] === false ? ' · client order' : ''}</span></div>
-          <div class="table-container"><table><thead><tr><th>Suite</th><th class="text-right">Bits</th><th>Key exchange</th><th>Forward secrecy</th><th>AEAD</th><th>Rating</th></tr></thead><tbody>
-          ${list.map(x => `<tr><td class="!py-1.5 font-mono text-xs text-white">${escapeHtml(x.name)} <span class="text-slate-500">${escapeHtml(x.code)}</span></td><td class="!py-1.5 text-right text-xs">${x.bits}</td><td class="!py-1.5 text-xs">${escapeHtml(x.kx)}</td>
-            <td class="!py-1.5 text-xs">${x.fs ? '<span class="yes">Yes</span>' : '<span class="no">No</span>'}</td><td class="!py-1.5 text-xs">${x.aead ? '<span class="yes">Yes</span>' : '<span class="meh">No</span>'}</td>
-            <td class="!py-1.5 text-xs"><span class="${x.strength === 'strong' ? 'yes' : x.strength === 'weak' ? 'meh' : 'no'} font-medium">${x.strength === 'strong' ? 'Strong' : x.strength === 'weak' ? 'Weak' : 'Insecure'}</span></td></tr>`).join('')}
-          </tbody></table></div></div>`).join('');
-    $('tlsMain').innerHTML = head + summary + findings
-        + `<div class="grid grid-cols-1 2xl:grid-cols-2 gap-4 mb-6">${certCard}${featCard}${protoCard}${httpCard}</div>`
+    const suites = Object.entries(res.ciphers || {}).map(([p, list]) => suitesTable(p, list, res.server_order?.[p])).join('');
+    $('tlsMain').innerHTML = head + tlsSummary(res, sub) + tlsFindings(res.findings || [], 'tlsfix')
+        + `<div class="grid grid-cols-1 2xl:grid-cols-2 gap-4 mb-6">${certCard}${featCard}${protoCard(res.protocols, 'Protocols')}${httpCard}</div>`
         + `<h3 class="text-sm font-semibold text-white mb-2">Cipher suites</h3>${suites || '<div class="text-slate-500 text-sm">None.</div>'}`
         + `<p class="text-[11px] text-slate-500 mt-4">Rated with the structure of the SSL Labs rating guide (protocol 30%, key exchange 30%, cipher strength 40%, then caps). It is this dashboard&rsquo;s own test, not an SSL Labs result.</p>`;
+}
+
+function renderTlsConfig(t) {
+    const head = tlsHead(t), res = TLS.config;
+    if (!res) { $('tlsMain').innerHTML = head + '<div class="py-12 text-center text-slate-400 text-sm">Reading the configuration…</div>'; return; }
+    if (res.error) { $('tlsMain').innerHTML = head + `<div class="py-12 text-center text-red-400 text-sm">${escapeHtml(res.error)}</div>`; return; }
+    const st = res.settings || {}, be = res.backend || {};
+    const read = res.read_at ? new Date(res.read_at * 1000).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false }) : '';
+    const sub = `From the NetScaler configuration${read ? ' · read ' + escapeHtml(read) : ''}${t.live ? '' : ' · not connected to'}`;
+    const certs = (res.certs || []).length ? `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-3">Certificates bound</div>
+        <div class="space-y-3">${res.certs.map(c => `<dl class="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1 text-xs">
+          <dt class="text-slate-500">Certificate</dt><dd class="text-white break-all">${escapeHtml(c.name)}${c.sni ? ' <span class="text-slate-500">(SNI)</span>' : ''}</dd>
+          <dt class="text-slate-500">Subject</dt><dd class="text-slate-300 break-all">${escapeHtml(c.subject || '—')}</dd>
+          <dt class="text-slate-500">Issuer</dt><dd class="text-slate-300 break-all">${escapeHtml(c.issuer || '—')}${c.self_signed ? ' <span class="no">(self-signed)</span>' : ''}</dd>
+          <dt class="text-slate-500">Expires in</dt><dd class="${(c.days_left ?? 99) < 30 ? 'no' : (c.days_left ?? 99) < 60 ? 'meh' : 'text-slate-300'}">${c.days_left ?? '?'} days</dd>
+          <dt class="text-slate-500">Key</dt><dd class="${c.key_bits && c.key_bits < 2048 && /rsa/i.test(c.key_type || '') ? 'no' : 'text-slate-300'}">${escapeHtml(c.key_type || '?')} ${c.key_bits || ''}</dd>
+          <dt class="text-slate-500">Signature</dt><dd class="${/sha1|md5/i.test(c.signature || '') ? 'no' : 'text-slate-300'}">${escapeHtml(c.signature || '?')}</dd></dl>`).join('<hr class="border-slate-700/60">')}</div></div>` : '';
+    const settings = `<div class="kpi"><div class="text-xs uppercase tracking-wider text-slate-400 mb-3">Settings</div>
+        <dl class="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1.5 text-xs">
+          <dt class="text-slate-500">SSL profile</dt><dd class="text-slate-300">${escapeHtml(st.profile || 'none - the virtual server’s own settings')}</dd>
+          <dt class="text-slate-500">Cipher bindings</dt><dd class="text-slate-300 break-words">${escapeHtml((st.bound || []).join(', ') || '—')}</dd>
+          <dt class="text-slate-500">SNI</dt><dd class="text-slate-300">${st.sni === undefined ? 'n/a' : st.sni ? 'On' : 'Off'}</dd>
+          <dt class="text-slate-500">OCSP stapling</dt><dd>${st.ocsp_stapling === undefined ? '<span class="text-slate-500">n/a</span>' : yn(!!st.ocsp_stapling, true)}</dd>
+          <dt class="text-slate-500">Client certificates</dt><dd class="text-slate-300">${st.client_auth ? 'Required / optional' : 'Not asked'}</dd>
+          <dt class="text-slate-500">Deny renegotiation</dt><dd class="${['NO', ''].includes(st.deny_renegotiation || '') ? 'no' : 'text-slate-300'}">${escapeHtml(st.deny_renegotiation || '?')} <span class="text-slate-500">(global)</span></dd>
+          ${res.http && res.http.hsts ? `<dt class="text-slate-500">HSTS</dt><dd>${res.http.hsts.present ? `<span class="${(res.http.hsts.max_age || 0) >= 15552000 ? 'yes' : 'meh'} font-medium">max-age ${res.http.hsts.max_age}</span>` : '<span class="no font-medium">Off</span>'}</dd>` : ''}
+          ${be.total ? `<dt class="text-slate-500">Back end</dt><dd class="text-slate-300">${be.total} service(s)${be.plain ? `, <span class="meh">${be.plain} plain HTTP</span>` : ''}${Object.keys(be.ssl_services || {}).length ? `, SSL: ${Object.entries(be.ssl_services).map(([k, v]) => escapeHtml(k) + (v.length ? ` <span class="meh">(${escapeHtml(v.join(', '))})</span>` : '')).join(', ')}` : ''}</dd>` : ''}
+        </dl></div>`;
+    const suites = Object.entries(res.ciphers || {}).map(([p, list]) => suitesTable('Cipher suites configured', list)).join('');
+    $('tlsMain').innerHTML = head + tlsSummary(res, sub) + tlsFindings(res.findings || [], 'tlscfx')
+        + (res.grade === '?' ? '' : `<div class="grid grid-cols-1 2xl:grid-cols-2 gap-4 mb-6">${(res.protocols || []).length ? protoCard(res.protocols, 'Protocols enabled') : ''}${settings}${certs}</div>`)
+        + (suites || ((res.protocols || []).length ? '<div class="text-slate-500 text-sm">The cipher suites could not be read.</div>' : ''))
+        + (t.live ? '' : `<p class="text-[11px] text-slate-500 mt-4">Nothing was connected to. If this server is published to clients, <b class="text-slate-300">Add to the live test</b> tests it like the Gateway &mdash; what clients really get, including what the configuration does not show (trust, downgrade protection, headers).</p>`);
 }
 
 // jsPDF's built-in font has no glyphs beyond Latin-1
@@ -2883,19 +3000,22 @@ function pdfGrade(doc, g, x, y, size) {
 }
 
 function exportTls() {
-    const res = TLS.result, t = TLS.targets.find(x => x.key === TLS.sel);
-    if (!res || !t) return;
+    const cfg = TLS.view === 'config';
+    const res = cfg ? TLS.config : TLS.result, t = TLS.targets.find(x => x.key === TLS.sel);
+    if (!res || res.error || !t) return;
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-    doc.setFontSize(16); doc.setTextColor(15, 23, 42); doc.text('TLS test report', 14, 18);
+    doc.setFontSize(16); doc.setTextColor(15, 23, 42); doc.text(cfg ? 'TLS configuration report' : 'TLS test report', 14, 18);
     doc.setFontSize(9); doc.setTextColor(90);
     const inst = (state.instances || []).find(x => x.id === state.instance) || {};
-    doc.text(pdfText(`${inst.name || ''}  |  ${t.name}  ${t.ip}:${t.port}${res.target?.sni ? '  |  ' + res.target.sni : ''}`), 14, 24);
-    doc.text(pdfText(`Tested ${new Date(res.started * 1000).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false })}  |  ${res.connections} connections in ${res.duration} s`), 14, 29);
-    pdfGrade(doc, res.grade, 14, 34, 22);
+    doc.text(pdfText(`${inst.name || ''}  |  ${t.name}  ${t.ip}:${t.port} ${t.protocol || ''}${res.target?.sni ? '  |  ' + res.target.sni : ''}`), 14, 24);
+    doc.text(pdfText(cfg ? `From the NetScaler configuration, read ${new Date((res.read_at || Date.now() / 1000) * 1000).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false })} - no connection was made`
+        : `Tested ${new Date(res.started * 1000).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false })}${res.target?.connect === 'dns' ? ' at ' + res.target.ip + ' (DNS)' : ''}  |  ${res.connections} connections in ${res.duration} s`), 14, 29);
+    pdfGrade(doc, res.grade === '?' ? '-' : res.grade, 14, 34, 22);
     doc.setTextColor(30); doc.setFontSize(10);
     const s = res.score || {};
-    doc.text(pdfText(`Protocol support ${s.protocol}   Key exchange ${s.key_exchange}   Cipher strength ${s.cipher}`), 42, 41);
+    if (s.total !== undefined) doc.text(pdfText(`Protocol support ${s.protocol}   Key exchange ${s.key_exchange}   Cipher strength ${s.cipher ?? 'not read'}`), 42, 41);
+    else if (res.note) { doc.setFontSize(8.5); doc.text(doc.splitTextToSize(pdfText(res.note), 150), 42, 41); doc.setFontSize(10); }
     if (res.grade_if_trusted) doc.text(pdfText(`If the certificate were trusted: ${res.grade_if_trusted}`), 42, 47);
     const caps = (res.caps || []).map(c => `${c.why} (${c.grade})`).join(', ');
     if (caps) { doc.setFontSize(8); doc.setTextColor(90); doc.text(doc.splitTextToSize(pdfText('Capped: ' + caps), 150), 42, 53); }
@@ -2905,11 +3025,12 @@ function exportTls() {
         columnStyles: { 0: { cellWidth: 18, fontStyle: 'bold' }, 1: { cellWidth: 45 }, 3: { font: 'courier', fontSize: 6.5, cellWidth: 62 } },
         didParseCell: h => { const sv = h.section === 'body' && h.cell.raw && h.cell.raw._sev; if (sv) h.cell.styles.textColor = PDF_SEV[sv]; } });
     const c = res.cert || {};
-    doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, head: [['Certificate', '']], theme: 'grid',
+    if (res.cert) doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, head: [['Certificate', '']], theme: 'grid',
         body: [['Subject', c.subject], ['Names', (c.san || []).join(', ')], ['Issuer', c.issuer], ['Valid until', `${(c.not_after || '').slice(0, 10)} (${c.days_left} days)`],
-               ['Key', `${(c.key || {}).type} ${(c.key || {}).bits} bits`], ['Signature', c.signature], ['Trusted', res.trust?.trusted ? 'Yes' : `No - ${res.trust?.error || ''}`]].map(r => r.map(pdfText)),
+               ['Key', `${(c.key || {}).type} ${(c.key || {}).bits} bits`], ['Signature', c.signature],
+               ['Trusted', cfg ? (c.self_signed ? 'Self-signed' : 'Not checked (configuration)') : res.trust?.trusted ? 'Yes' : `No - ${res.trust?.error || ''}`]].map(r => r.map(pdfText)),
         styles: { fontSize: 7.5, cellPadding: 1.4 }, headStyles: { fillColor: [51, 65, 85] }, columnStyles: { 0: { cellWidth: 30, fontStyle: 'bold' } } });
-    doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, head: [['Protocol', 'Supported']], body: (res.protocols || []).map(p => [p.name, p.supported ? 'Yes' : 'No']),
+    if ((res.protocols || []).length) doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, head: [['Protocol', cfg ? 'Enabled' : 'Supported']], body: (res.protocols || []).map(p => [p.name, p.supported ? 'Yes' : 'No']),
         styles: { fontSize: 7.5, cellPadding: 1.4 }, headStyles: { fillColor: [51, 65, 85] }, tableWidth: 70 });
     Object.entries(res.ciphers || {}).forEach(([p, list]) => {
         doc.autoTable({ startY: doc.lastAutoTable.finalY + 5, head: [[`${p} cipher suites`, 'Bits', 'FS', 'AEAD', 'Rating']],
@@ -3059,7 +3180,7 @@ function renderReviewApps() {
                 ${a.exposure_set ? '<option value="">(guess again)</option>' : ''}</select>${a.exposure_set ? '' : '<span class="block text-[10px] text-slate-500">guessed</span>'}</td>
             <td>${tls}</td>
             <td>${a.protocol === 'HTTP' || a.protocol === 'SSL' ? (a.waf ? '<span class="yes text-xs font-medium">Yes</span>' : '<span class="no text-xs font-medium">No</span>') : '<span class="text-slate-500 text-xs">—</span>'}</td>
-            <td>${a.scan ? `${gradeTile(a.scan.grade, 'sm')}<span class="block text-[10px] text-slate-500">${escapeHtml((a.scan.when || '').slice(5))}</span>` : (a.tls ? `<button class="text-[11px] text-sky-300 hover:underline" onclick="event.stopPropagation();openTlsFor('${escapeHtml(key)}')">Test</button>` : '<span class="text-slate-500 text-xs">—</span>')}</td>
+            <td>${a.scan ? `${gradeTile(a.scan.grade, 'sm')}<span class="block text-[10px] text-slate-500">${escapeHtml((a.scan.when || '').slice(5))}</span>` : ((a.tls || a.protocol === 'SSL_BRIDGE') ? `<button class="text-[11px] text-sky-300 hover:underline" onclick="event.stopPropagation();openTlsFor('${escapeHtml(key)}')">${a.kind === 'gateway' ? 'Test' : 'Open'}</button>` : '<span class="text-slate-500 text-xs">—</span>')}</td>
             <td class="text-right whitespace-nowrap">${n || '<span class="yes text-xs">none</span>'}</td>
           </tr>
           <tr class="${open ? '' : 'hidden'}"><td colspan="10" class="bg-slate-900/50 !p-4"><div class="space-y-2">${a.findings.length ? a.findings.map((f, j) => revFinding(f, `a${i}f${j}`)).join('') : '<div class="text-emerald-300 text-sm">No findings.</div>'}</div></td></tr>`;

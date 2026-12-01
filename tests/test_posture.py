@@ -39,8 +39,8 @@ fake = FakeNitro(True)
 data = ns.read(fake)
 check(not data["errors"], "every source read (a missing bot feature is not an error)", data["errors"])
 apps = {a["name"]: a for a in ns.build_apps(data)}
-check(set(apps) == {"GW_VS", "CS_Web", "StoreFront_LB", "Exchange_OWA_LB", "Intranet_HTTP_LB"},
-      "applications: Gateway, CS and three LBs; the AAA server without an address is left out", sorted(apps))
+check(set(apps) == {"GW_VS", "CS_Web", "StoreFront_LB", "Exchange_OWA_LB", "Intranet_HTTP_LB", "Legacy_Bridge_LB"},
+      "applications: Gateway, CS and four LBs; the AAA server without an address is left out", sorted(apps))
 check(apps["GW_VS"]["exposure"] == "internet" and apps["StoreFront_LB"]["exposure"] == "internal",
       "exposure guessed: the Gateway faces the internet, a private address does not")
 sf = apps["StoreFront_LB"]
@@ -120,7 +120,7 @@ with c.session_transaction() as s:
 
 r = c.get("/api/posture/review")
 j = r.get_json()
-check(r.status_code == 200 and len(j["apps"]) == 5 and j["meta"]["checklist"]["of"] > 0 and j["platform"]["findings"] is not None,
+check(r.status_code == 200 and len(j["apps"]) == 6 and j["meta"]["checklist"]["of"] > 0 and j["platform"]["findings"] is not None,
       "GET /api/posture/review: applications, the checklist score and the platform findings", r.status_code)
 check(j["meta"]["version"] == "14.1-43.56", "review: firmware version in the report", j["meta"].get("version"))
 
@@ -212,6 +212,57 @@ j = c.get("/api/posture/review").get_json()
 gw = next(a for a in j["apps"] if a["name"] == "GW_VS")
 check(gw["scan"] and gw["scan"]["grade"] == "T", "the review shows the last TLS test")
 check(os.path.exists(app.TLS_SCANS_FILE), "the TLS test is kept on disk")
+
+# ------------------------------------------------------------------ 1.27.1: configuration view, published servers
+j = c.get("/api/posture/tls/targets").get_json()
+tg = {t["key"]: t for t in j["targets"]}
+check(tg["gateway:GW_VS"]["live"] and not tg["lb:StoreFront_LB"]["live"] and "lb:Legacy_Bridge_LB" in tg,
+      "targets: the Gateway is live, load balancing is configuration only, SSL_BRIDGE listed")
+check(tg["lb:StoreFront_LB"]["config"]["grade"] == "T" and tg["lb:StoreFront_LB"]["config"]["counts"]["critical"] >= 1,
+      "targets: each carries its configuration grade", tg["lb:StoreFront_LB"].get("config"))
+r = c.post("/api/posture/tls/scan", json={"key": "lb:StoreFront_LB"})
+check(r.status_code == 400 and "live test" in r.get_json()["error"], "a load balancer is not connected to until it is published")
+cf = c.get("/api/posture/tls/config?key=lb:StoreFront_LB").get_json()
+ids = {f["id"] for f in cf["findings"]}
+check(cf["mode"] == "config" and {"tls.ssl3", "tls.old", "cipher.rc4", "cert.key_weak", "backend.old_tls"} <= ids,
+      "configuration view: SSL 3.0, old TLS, RC4 in the bound group, weak key, old TLS to the back end", sorted(ids))
+check(any(f["id"] == "tls.ssl3" and f["fix"] for f in cf["findings"]), "configuration view: commands for each finding")
+check([s_["name"] for s_ in cf["ciphers"]["Configured"]][:2] == ["TLS1.3-AES256-GCM-SHA384", "TLS1.2-ECDHE-RSA-AES256-GCM-SHA384"],
+      "configuration view: the DEFAULT group opened up into its suites", cf["ciphers"])
+br = c.get("/api/posture/tls/config?key=lb:Legacy_Bridge_LB").get_json()
+check(br["grade"] == "?" and br["findings"][0]["id"] == "tls.passthrough" and any("add lb vserver Legacy_Bridge_LB_SSL SSL" in x for x in br["findings"][0]["fix"]),
+      "SSL_BRIDGE: not graded, move to SSL termination suggested with the commands", br["findings"])
+gw_cfg = c.get("/api/posture/tls/config?key=gateway:GW_VS").get_json()
+check(gw_cfg["grade"] in ("A", "A+") and gw_cfg["settings"]["profile"] == "Gateway_SSL",
+      "Gateway configuration: from its SSL profile and the profile's cipher group", (gw_cfg["grade"], gw_cfg["settings"]))
+rev = {a["name"]: a for a in c.get("/api/posture/review").get_json()["apps"]}
+check(any(f["rule"] == "tls.passthrough" for f in rev["Legacy_Bridge_LB"]["findings"]), "review: SSL_BRIDGE named")
+
+r = c.post("/api/posture/mark", json={"published": "lb:StoreFront_LB", "on": True})
+check(r.status_code == 200 and app.POSTURE_MARKS[iid]["published"] == ["lb:StoreFront_LB"], "published list saved")
+r = c.post("/api/posture/mark", json={"published": "gateway:GW_VS", "on": True})
+check(r.status_code == 400, "the Gateway is always live - not a published entry")
+j = c.get("/api/posture/tls/targets").get_json()
+check(next(t for t in j["targets"] if t["key"] == "lb:StoreFront_LB")["live"], "a published load balancer moves to the live test")
+rev = {a["name"]: a for a in c.get("/api/posture/review").get_json()["apps"]}
+check(rev["StoreFront_LB"]["exposure"] == "internet", "a published server counts as internet-facing")
+app.posture_ns.scan_targets = lambda data: [dict(t, ip="127.0.0.1", port=port) if t["name"] in ("GW_VS", "StoreFront_LB") else t
+                                            for t in real(data)]
+r = c.post("/api/posture/tls/scan", json={"key": "lb:StoreFront_LB", "sni": "localhost", "connect": "dns"})
+jid = r.get_json().get("job")
+check(r.status_code == 200 and jid, "a published load balancer can be tested, by its host name's address", r.get_json())
+for _ in range(60):
+    st = c.get(f"/api/posture/tls/job/{jid}").get_json()
+    if st["state"] != "running":
+        break
+    time.sleep(0.5)
+res = c.get("/api/posture/tls/result?key=lb:StoreFront_LB").get_json()
+check(st["state"] == "done" and res["target"]["connect"] == "dns" and res["target"]["vip"] == "127.0.0.1"
+      and res["target"]["ip"] in ("127.0.0.1", "::1"), "DNS connect: the resolved address is tested and recorded", res.get("target"))
+r = c.post("/api/posture/tls/scan", json={"key": "lb:StoreFront_LB", "connect": "dns"})
+check(r.status_code == 400, "DNS connect needs a host name")
+c.post("/api/posture/mark", json={"published": "lb:StoreFront_LB", "on": False})
+check(app.POSTURE_MARKS[iid]["published"] == [], "removed from the live test")
 
 print("\n" + ("all passed" if not bad else f"{bad} FAILED"))
 sys.exit(1 if bad else 0)

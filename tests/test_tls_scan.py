@@ -132,6 +132,41 @@ if legacy_ok:
     check("tls.no13" in ids, "legacy: no TLS 1.3 named")
     srv.close()
 
+# ---- a server that drops every hand-built handshake: the OpenSSL fallback answers
+m2 = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+m2.load_cert_chain(cp, kp)
+m2.minimum_version = ssl.TLSVersion.TLSv1_2
+m2.set_ciphers("ECDHE+AESGCM")
+srv, port = serve(m2)
+real_hello = tls_scan.hello
+
+
+def refused(*a, **k):
+    ans = tls_scan.Answer()
+    ans.error = "connection closed"
+    return ans
+
+
+tls_scan.hello = refused
+r = tls_scan.scan("127.0.0.1", port, sni="gw.example.com", timeout=3)
+tls_scan.hello = real_hello
+on = {p["name"] for p in r["protocols"] if p["supported"]}
+print("fallback:", r.get("engine"), r["grade"], sorted(on), r.get("probe_errors"))
+check(r.get("engine") == "openssl" and {"TLS 1.2", "TLS 1.3"} <= on, "raw handshakes dropped: OpenSSL fallback finds TLS 1.2 and 1.3")
+check(len(r["ciphers"].get("TLS 1.2", [])) >= 1 and r["cert"] and r.get("note"), "fallback: suites and certificate, with a note")
+check(r["probe_errors"].get("TLS 1.2") == "connection closed", "fallback: why the hand-built handshakes failed is kept")
+srv.close()
+
+# ---- the ClientHello itself
+import struct  # noqa: E402
+for v in (tls_scan.SSL3, tls_scan.TLS10, tls_scan.TLS12):
+    h = tls_scan.client_hello(v, list(tls_scan.SUITES), "gw.example.com")[9:]
+    p = 34 + 1 + h[34]
+    n = struct.unpack(">H", h[p:p + 2])[0]
+    codes = [struct.unpack(">H", h[p + 2 + i:p + 4 + i])[0] for i in range(0, n, 2)]
+    check((0x00FF in codes) == (v == tls_scan.SSL3), f"hello {hex(v)}: renegotiation SCSV only for SSL 3.0")
+check(len(tls_scan.client_hello(tls_scan.TLS12, list(tls_scan.SUITES), "gw.example.com")) - 5 >= 512, "hello padded past 512 bytes")
+
 # ---- nothing listening
 s = socket.socket(); s.bind(("127.0.0.1", 0)); dead = s.getsockname()[1]; s.close()
 r = tls_scan.scan("127.0.0.1", dead, timeout=2)

@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import logging
 import secrets
+import socket
 import ssl
 import threading
 import time
@@ -3765,9 +3766,12 @@ _posture_cache = {}                    # (instance, node) -> (time, NITRO data)
 _POSTURE_TTL = 45
 _HOST_RE = re.compile(r'^(?=.{1,253}$)([A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.?$')
 
+_APP_KEY = re.compile(r'^(gateway|lb|cs|aaa):.{1,250}$')
+
 def _clean_posture(doc):
     """{instance: {'exposure': {app key: 'internet'|'internal'},
-                   'accepted': {finding key: {'by', 'at', 'note'}}}}"""
+                   'accepted': {finding key: {'by', 'at', 'note'}},
+                   'published': [app keys that may be tested live]}}"""
     out = {}
     for inst, d in (doc.items() if isinstance(doc, dict) else []):
         if not isinstance(d, dict):
@@ -3779,8 +3783,10 @@ def _clean_posture(doc):
             if isinstance(m, dict):
                 acc[str(k)[:500]] = {'by': str(m.get('by') or '')[:120], 'at': str(m.get('at') or '')[:40],
                                      'note': str(m.get('note') or '')[:500]}
-        if exp or acc:
-            out[str(inst)[:64]] = {'exposure': exp, 'accepted': acc}
+        pub = sorted({str(k) for k in (d.get('published') or []) if isinstance(k, str) and _APP_KEY.match(k)
+                      and not k.startswith('gateway:')})[:500] if isinstance(d.get('published'), list) else []
+        if exp or acc or pub:
+            out[str(inst)[:64]] = {'exposure': exp, 'accepted': acc, 'published': pub}
     return out
 
 def _load_json_file(path, clean, what):
@@ -3835,7 +3841,7 @@ def api_posture_review():
         return jsonify({'error': str(e)}), 502
     marks = POSTURE_MARKS.get(iid, {})
     scans = {k: _scan_summary(v) for k, v in (TLS_SCANS.get(iid) or {}).items()}
-    apps = posture_ns.build_apps(data, exposure=marks.get('exposure'), scans=scans)
+    apps = posture_ns.build_apps(data, exposure=marks.get('exposure'), scans=scans, published=marks.get('published'))
     platform, checklist_score = [], None
     try:
         chk, err = _checklist(inst, fresh=False)
@@ -3862,8 +3868,16 @@ def api_posture_mark():
     iid = str(get_instance(request.args.get('instance')).get('id'))
     with _posture_lock:
         marks = _clean_posture(json.loads(json.dumps(POSTURE_MARKS)))
-        mine = marks.setdefault(iid, {'exposure': {}, 'accepted': {}})
-        if 'exposure' in body:
+        mine = marks.setdefault(iid, {'exposure': {}, 'accepted': {}, 'published': []})
+        mine.setdefault('published', [])
+        if 'published' in body:
+            app_key = str(body.get('published') or '')[:300]
+            if not _APP_KEY.match(app_key) or app_key.startswith('gateway:'):
+                return jsonify({'error': 'Only a load balancing, content switching or authentication server can be added.'}), 400
+            pub = set(mine['published'])
+            (pub.add if body.get('on') else pub.discard)(app_key)
+            mine['published'] = sorted(pub)
+        elif 'exposure' in body:
             app_key = str(body.get('app') or '')[:300]
             if not re.match(r'^(gateway|lb|cs|aaa):.+', app_key):
                 return jsonify({'error': 'Unknown application.'}), 400
@@ -3909,16 +3923,54 @@ def api_posture_tls_targets():
     except RuntimeError as e:
         return jsonify({'error': str(e)}), 502
     saved = TLS_SCANS.get(iid) or {}
+    marks = POSTURE_MARKS.get(iid, {})
+    published = set(marks.get('published') or [])
+    apps = {a['key']: a for a in posture_ns.build_apps(data, exposure=marks.get('exposure'), published=published)}
     out = []
     for t in posture_ns.scan_targets(data):
         t['sni'] = posture_ns.sni_guess(data, t['name'])
         t['last'] = _scan_summary(saved.get(t['key']))
+        t['published'] = t['key'] in published
+        t['live'] = t['kind'] == 'gateway' or t['published']
+        a = apps.get(t['key'])
+        if a:
+            try:
+                c = posture_ns.config_tls(a, data)
+                t['config'] = {'grade': c.get('grade'), 'counts': {s_: sum(1 for f in c['findings'] if f['severity'] == s_)
+                                                                    for s_ in ('critical', 'high', 'medium', 'low')}}
+            except Exception as e:
+                logger.info(f"Configuration TLS view of {t['name']} failed: {e}")
         out.append(t)
     order = {'gateway': 0, 'cs': 1, 'lb': 2, 'aaa': 3}
     out.sort(key=lambda t: (order.get(t['kind'], 9), t['name'].lower()))
     with _tls_jobs_lock:
         running = {j['key']: jid for jid, j in _tls_jobs.items() if j['iid'] == iid and j['state'] == 'running'}
     return jsonify({'targets': out, 'running': running})
+
+@app.route('/api/posture/tls/config')
+@login_required
+def api_posture_tls_config():
+    """The TLS view of one virtual server from the NetScaler configuration - no connection."""
+    inst = request.args.get('instance')
+    key = str(request.args.get('key') or '')
+    try:
+        iid, node, cfg, data = _posture_data(inst, request.args.get('fresh') == '1')
+    except (KeyError, ValueError) as e:
+        return jsonify({'error': str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({'error': str(e)}), 502
+    marks = POSTURE_MARKS.get(iid, {})
+    app_ = next((a for a in posture_ns.build_apps(data, exposure=marks.get('exposure'), published=marks.get('published'))
+                 if a['key'] == key), None)
+    if not app_:
+        return jsonify({'error': 'Unknown virtual server.'}), 404
+    res = posture_ns.config_tls(app_, data)
+    for f in res.get('findings') or []:
+        f['fix'] = posture_ns.scan_fix(f, app_)
+    res['vserver'] = {'key': key, 'name': app_['name'], 'kind': app_['kind'], 'protocol': app_.get('protocol'),
+                      'vip': app_.get('vip'), 'port': app_.get('port'), 'exposure': app_.get('exposure')}
+    res['read_at'] = data.get('read_at')
+    return jsonify(res)
 
 @app.route('/api/posture/tls/result')
 @login_required
@@ -3959,6 +4011,24 @@ def api_posture_tls_scan():
     target = next((t for t in posture_ns.scan_targets(data) if t['key'] == key), None)
     if not target:
         return jsonify({'error': 'Unknown virtual server.'}), 400
+    # Only the Gateway, and load balancing / content switching servers marked as published
+    if target['kind'] != 'gateway' and key not in set(POSTURE_MARKS.get(iid, {}).get('published') or []):
+        return jsonify({'error': 'Add this virtual server to the live test first (only published servers are connected to).'}), 400
+    target = dict(target)
+    connect = str(body.get('connect') or 'vip')
+    if connect == 'dns':
+        # The address the host name resolves to, as a client on the internet would use -
+        # for a virtual server behind NAT. Only this virtual server's port.
+        if not sni:
+            return jsonify({'error': 'Enter the host name to connect by DNS.'}), 400
+        try:
+            infos = socket.getaddrinfo(sni, target['port'], type=socket.SOCK_STREAM)
+        except OSError as e:
+            return jsonify({'error': f'{sni} could not be resolved from the dashboard: {e}'}), 400
+        addrs = [i[4][0] for i in infos if i[0] == socket.AF_INET] or [i[4][0] for i in infos]
+        if not addrs:
+            return jsonify({'error': f'{sni} has no address.'}), 400
+        target['vip'], target['ip'] = target['ip'], addrs[0]
     with _tls_jobs_lock:
         for jid, j in list(_tls_jobs.items()):
             if j['state'] != 'running' and time.time() - j['started'] > 3600:
@@ -3975,6 +4045,9 @@ def api_posture_tls_scan():
         try:
             res = tls_scan.scan(target['ip'], target['port'], sni=sni)
             res['vserver'] = {'key': key, 'name': target['name'], 'kind': target['kind']}
+            res['target']['connect'] = connect
+            if connect == 'dns':
+                res['target']['vip'] = target.get('vip')
             res['by'] = _tls_jobs[jid]['by']
             with _posture_lock:
                 scans = json.loads(json.dumps(TLS_SCANS))

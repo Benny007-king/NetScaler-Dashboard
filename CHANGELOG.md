@@ -6,6 +6,39 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.28.0
+**TLS test: the Gateway live, load balancing from the configuration**
+- **Fixed: the Gateway test said "the address answers but no TLS handshake
+  succeeded".** The test's hand-built ClientHello now looks like a real client's:
+  the renegotiation signal is sent once (the extension, not also the SCSV - some
+  TLS stacks refuse a hello with both), TLS 1.3 offers x25519 and a real P-256 key
+  share, and the hello is padded past 512 bytes (RFC 7685). If the server still
+  does not answer them, the test falls back to the dashboard's own OpenSSL
+  (protocols, suites, certificate - noted on the result), and when nothing works
+  it shows why per protocol (the alert, a reset, no answer) with what to try: the
+  host name for SNI, or connecting by DNS.
+- **Connect to**: the virtual server's address from the NetScaler configuration
+  (as before), or **the host name's address (DNS)** - for a Gateway published
+  through NAT, where the internal VIP is not what clients reach. The host name is
+  always sent as SNI.
+- **Load balancing and content switching are assessed from the NetScaler
+  configuration**, not connected to: TLS versions, the cipher suites bound to the
+  virtual server or its SSL profile (cipher groups opened up), the certificates
+  (expiry, key, signature, self-signed), HSTS, OCSP stapling, renegotiation, old
+  TLS towards SSL back ends, clear-text back ends - graded like the live test, with
+  the commands for each finding; PDF export. The Gateway has this view too.
+- **SSL_BRIDGE** (and plain TCP on 443): named as TLS that passes through the
+  NetScaler untouched - no control of versions, ciphers or certificate, no HSTS, no
+  WAF, bot, responder or rewrite - with the move to SSL termination (SSL virtual
+  server, SSL services to keep the back end encrypted) and its commands. Also in
+  the security review.
+- **Add to the live test (published)**: a load balancing or content switching
+  server that is published to clients can be added from its configuration view;
+  it is then tested live like the Gateway and counts as internet-facing in the
+  review. Only the Gateway and servers added this way are ever connected to.
+- The security review reads ciphers from the SSL profile when one applies (it
+  read the virtual server's own bindings before) and opens cipher groups up.
+
 ## 1.27.0
 **TLS test and security review; LDAP over StartTLS; Settings and Security laid out in sections**
 - **LDAP: "automatic bind not successful - strongerAuthRequired" fixed.** Active

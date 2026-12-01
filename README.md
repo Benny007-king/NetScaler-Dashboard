@@ -254,7 +254,11 @@ Events are kept like the other history: `RETENTION_DAYS`, at most `SECURITY_MAX_
 
 ### TLS test
 
-**Security → TLS test** lists the SSL virtual servers of the selected appliance that have an address (Gateway first). **Run the test** connects from the dashboard to that address - nothing else can be tested, and nothing is changed: it starts TLS handshakes (about 50-300 connections, 20-60 seconds) and sends one `GET /`.
+**Security → TLS test** lists the virtual servers of the selected appliance that serve TLS and have an address (SSL, SSL_TCP, SSL_BRIDGE, TCP on 443).
+
+- The **Gateway** is tested **live**. **Run the test** connects from the dashboard to the virtual server's address from the NetScaler configuration - or, with *Connect to: the host name's address (DNS)*, to the address the host name resolves to (a Gateway published through NAT). The host name is sent as SNI. Nothing is changed: it starts TLS handshakes (about 50-300 connections, 20-60 seconds) and sends one `GET /`.
+- **Load balancing and content switching** servers are assessed from the **configuration** - nothing is connected to: TLS versions, the suites bound to the virtual server or its SSL profile (cipher groups opened up), certificates, HSTS, OCSP stapling, renegotiation, TLS towards the back end - graded like the live test. An **SSL_BRIDGE** (or TCP on 443) is named as TLS passing through untouched, with the move to SSL termination. **Add to the live test (published)** adds a server that clients reach to the live test (kept in `security_review.json`, and it then counts as internet-facing). Only the Gateway and the servers added this way are connected to.
+- If the server does not answer the test's own handshakes, the test uses the dashboard's OpenSSL instead (noted on the result: SSL 3.0, export and RC4 cannot be offered then), and when nothing answers it shows the reason per protocol with what to try.
 
 - **Protocols** SSL 3.0 to TLS 1.3 and **every cipher suite** the server takes, in the order it picks them (server or client preference). The handshakes are built byte by byte, so SSL 3.0, export and RC4 suites are tested even though the dashboard's own OpenSSL no longer speaks them.
 - **Certificate**: subject, names, issuer, validity, key, signature, the chain as sent, trust by the public CAs (certifi) and whether it covers the host name given for SNI (default: the bound certificate's name).
@@ -415,7 +419,9 @@ python app.py            # serves HTTPS on :443 by default
 - `GET  /api/posture/review?node=...` — the security review (`fresh=1` reads the appliance again)
 - `POST /api/posture/mark` — `{ "app": "lb:Web_LB", "exposure": "internet" | "internal" | "" }` or `{ "key": "<finding key>", "accept": true, "note": "..." }`
 - `GET  /api/posture/tls/targets` — SSL virtual servers that can be tested, with their last result
-- `POST /api/posture/tls/scan` — `{ "key": "gateway:GW_VS", "sni": "gw.example.com" }`, returns a job · `GET /api/posture/tls/job/<id>` · `GET /api/posture/tls/result?key=...`
+- `GET  /api/posture/tls/config?key=lb:Web_LB` — the TLS view of a virtual server from the configuration
+- `POST /api/posture/mark` — `{ "published": "lb:Web_LB", "on": true }` adds a server to the live test
+- `POST /api/posture/tls/scan` — `{ "key": "gateway:GW_VS", "sni": "gw.example.com", "connect": "vip" | "dns" }`, returns a job · `GET /api/posture/tls/job/<id>` · `GET /api/posture/tls/result?key=...`
 - `POST /api/unlock-user` — `{ "node": "primary", "username": "user1" }`
 - `GET/POST /api/settings` — read/update nodes + mode
 - `GET  /api/database` — where data is stored, connection state, row counts
@@ -475,6 +481,7 @@ This runs the app with `APP_SSL=0`, `APP_PORT=8080`, `TRUST_PROXY=1` (so it hono
 - **Cluster shows no nodes:** confirm `primary` points at the CLIP and NITRO is reachable there. The members are read at their own NSIPs with the same account - the dashboard must reach those addresses too.
 - **LDAP: `strongerAuthRequired` (or `confidentialityRequired`):** the directory requires signing or encryption - set Encryption to StartTLS or LDAPS in Settings → LDAP. The domain controller needs a certificate; with *Verify* on, paste the CA that signed it.
 - **TLS test says the address cannot be reached:** the test runs from the dashboard; it needs a route to the virtual server's address and port.
+- **TLS test: "no TLS handshake succeeded":** the reasons per protocol are listed. Give the public host name (SNI) - a virtual server with SNI and no default certificate refuses a hello without it; if the VIP is published through NAT or a TLS-inspecting firewall sits on the way, choose *Connect to: the host name's address (DNS)*.
 - **CPU shows "—":** the appliance has no CPU reading at that moment (NetScaler reports 4294967295 then, typically right after a role change); it comes back by itself.
 
 ---

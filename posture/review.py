@@ -49,6 +49,29 @@ def rule_cleartext(app):
                     "Serve it over HTTPS and turn this listener into a redirect to HTTPS.")]
 
 
+def rule_passthrough(app):
+    if not app.get("passthrough"):
+        return []
+    proto = str(app.get("protocol") or "").upper()
+    return [finding("tls.passthrough", "medium" if _internet(app) else "low", "Encryption",
+                    f"TLS passes through the NetScaler untouched ({proto})",
+                    "TLS ends on the back-end servers: the NetScaler does not choose the TLS versions, ciphers or "
+                    "certificate, cannot add HSTS and cannot see the requests.",
+                    "No Web App Firewall, bot, responder or rewrite policy can protect this application, and its TLS "
+                    "strength is whatever each back-end server offers.",
+                    "Terminate TLS on the NetScaler (an SSL virtual server, with SSL services to keep the back end "
+                    "encrypted). If it is published, add it to the live TLS test to see what clients get.")]
+
+
+def rule_backend_tls(app):
+    old = {k: v for k, v in (app.get("backend_tls") or {}).items() if v}
+    if not old:
+        return []
+    return [finding("backend.old_tls", "low", "Encryption", "Old TLS versions allowed towards the back end",
+                    "; ".join(f"{k}: {', '.join(v)}" for k, v in list(old.items())[:6]), "",
+                    "Allow TLS 1.2 (and 1.3) only on the SSL services and service groups.")]
+
+
 def rule_protocols(app):
     t = app.get("tls")
     if not t:
@@ -252,7 +275,7 @@ def rule_scan(app):
                     "", "Open the TLS test for the full result.")]
 
 
-RULES = (rule_cleartext, rule_protocols, rule_ciphers, rule_hsts, rule_certs, rule_waf, rule_bot,
+RULES = (rule_cleartext, rule_passthrough, rule_backend_tls, rule_protocols, rule_ciphers, rule_hsts, rule_certs, rule_waf, rule_bot,
          rule_headers, rule_http_profile, rule_backend, rule_state, rule_scan)
 
 
