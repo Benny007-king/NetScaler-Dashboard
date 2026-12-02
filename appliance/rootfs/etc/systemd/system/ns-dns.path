@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for DNS servers set in the NetScaler Dashboard
+
+[Path]
+PathExists=/var/lib/ns-dashboard/data/network/request
+Unit=ns-dns.service
+
+[Install]
+WantedBy=multi-user.target

@@ -28,11 +28,14 @@ put() {   # put <mode> <path relative to rootfs/>
 
 put 0755 opt/ns-appliance/bin/ns-dashboard
 put 0755 opt/ns-appliance/bin/ns-upgrade
+put 0755 opt/ns-appliance/bin/ns-dns
 put 0755 opt/ns-appliance/bin/ns-console
 put 0755 opt/ns-appliance/bin/ns-issue
 put 0644 etc/systemd/system/ns-dashboard.service
 put 0644 etc/systemd/system/ns-upgrade.path
 put 0644 etc/systemd/system/ns-upgrade.service
+put 0644 etc/systemd/system/ns-dns.path
+put 0644 etc/systemd/system/ns-dns.service
 put 0644 etc/systemd/system/ns-issue.service
 put 0644 etc/systemd/system/systemd-networkd-wait-online.service.d/ns-appliance.conf
 put 0644 etc/systemd/network/20-ns-dhcp.network
@@ -42,14 +45,15 @@ put 0644 etc/issue
 put 0440 etc/sudoers.d/ns-appliance
 put 0644 etc/profile.d/ns-console.sh
 
-mkdir -p "$ROOT/etc/ns-appliance" "$ROOT/opt/ns-appliance/seed" "$ROOT/var/lib/ns-dashboard/data/upgrade"
+mkdir -p "$ROOT/etc/ns-appliance" "$ROOT/opt/ns-appliance/seed" "$ROOT/var/lib/ns-dashboard/data/upgrade" "$ROOT/var/lib/ns-dashboard/data/network"
 echo "$VERSION" > "$ROOT/etc/ns-appliance/version"
 
 if [ -z "$ROOT" ]; then
   systemctl daemon-reload
-  systemctl enable ns-dashboard.service ns-upgrade.path ns-issue.service >/dev/null 2>&1
+  systemctl enable ns-dashboard.service ns-upgrade.path ns-dns.path ns-issue.service >/dev/null 2>&1
   systemctl restart ns-issue.service >/dev/null 2>&1 || true
+  systemctl start ns-dns.path >/dev/null 2>&1 || true      # new in 1.29.0: an upgrade starts it at once
 else
-  chroot "$ROOT" systemctl enable ns-dashboard.service ns-upgrade.path ns-issue.service >/dev/null 2>&1
+  chroot "$ROOT" systemctl enable ns-dashboard.service ns-upgrade.path ns-dns.path ns-issue.service >/dev/null 2>&1
 fi
 echo "host-install: appliance files $VERSION installed into ${ROOT:-/}"

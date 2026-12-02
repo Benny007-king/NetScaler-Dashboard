@@ -203,7 +203,7 @@ dash.save_nodes_config(cfg)
 iid = str(dash.get_instance(None)["id"])
 c = dash.app.test_client()
 with c.session_transaction() as s:
-    s.update(logged_in=True, user="admin", username="admin", must_change_password=False, last_activity=time.time())
+    s.update(logged_in=True, user="admin", username="admin", role="owner", must_change_password=False, last_activity=time.time())
 
 pair[A].role, pair[B].role, pair[A].health, pair[A].up = "Primary", "Secondary", "UP", True
 check(dash.ha_poll(iid) is None, "app: the first read records nothing")

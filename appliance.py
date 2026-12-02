@@ -13,6 +13,7 @@ disabled and only the version/health parts are active.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -106,8 +107,50 @@ def inspect_bundle(path: str) -> dict:
     return manifest
 
 
-def register(app, login_required, data_dir: str, logger) -> None:
+def resolv_nameservers(path="/etc/resolv.conf") -> list:
+    """The DNS servers this process uses."""
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    out.append(parts[1])
+    except OSError:
+        pass
+    return out
+
+
+def clean_dns_servers(values) -> list:
+    """Unique IPv4/IPv6 addresses, at most three (what resolv.conf honours);
+    raises ValueError naming the first entry that is not an address."""
+    if isinstance(values, str):
+        values = values.replace(",", " ").split()
+    out = []
+    for v in values or []:
+        v = str(v).strip()
+        if not v:
+            continue
+        try:
+            ip = ipaddress.ip_address(v)
+        except ValueError:
+            raise ValueError(f"'{v[:60]}' is not an IP address")
+        if ip.is_unspecified or ip.is_multicast:
+            raise ValueError(f"{v} cannot be a DNS server")
+        if str(ip) not in out:
+            out.append(str(ip))
+    if len(out) > 3:
+        raise ValueError("At most three DNS servers")
+    return out
+
+
+def register(app, login_required, data_dir: str, logger, owner_required=None) -> None:
+    owner = owner_required or (lambda fn: fn)
     upgrade_dir = os.path.join(data_dir, "upgrade")
+    net_dir = os.path.join(data_dir, "network")
+    dns_want = os.path.join(net_dir, "dns.json")
+    dns_request = os.path.join(net_dir, "request")
+    dns_status = os.path.join(net_dir, "status.json")
     incoming = os.path.join(upgrade_dir, "incoming.nsu")
     request_flag = os.path.join(upgrade_dir, "request")
     status_file = os.path.join(upgrade_dir, "status.json")
@@ -156,8 +199,51 @@ def register(app, login_required, data_dir: str, logger) -> None:
             "upgrade": read_status() if is_appliance() else {},
         })
 
+    @app.route("/api/appliance/dns", methods=["GET", "POST"])
+    @login_required
+    @owner
+    def api_appliance_dns():
+        """DNS servers of the appliance. The host agent (ns-dns) applies them and
+        restarts the dashboard so it uses them; outside the appliance DNS belongs
+        to the host or to `docker run --dns`."""
+        def status():
+            try:
+                with open(dns_status, encoding="utf-8") as f:
+                    st = json.load(f)
+                return st if isinstance(st, dict) else {}
+            except (OSError, ValueError):
+                return {}
+        if request.method == "GET":
+            want = {}
+            try:
+                with open(dns_want, encoding="utf-8") as f:
+                    want = json.load(f) if os.path.getsize(dns_want) < 4096 else {}
+            except (OSError, ValueError):
+                want = {}
+            return jsonify({"appliance": is_appliance(), "in_use": resolv_nameservers(),
+                            "configured": want.get("servers") if isinstance(want, dict) else None,
+                            "pending": os.path.exists(dns_request), "status": status()})
+        if not is_appliance():
+            return jsonify({"success": False, "error": "DNS servers are set on the host here (docker run --dns, or "
+                                                       "the host's own resolver) - only the appliance sets them itself."}), 400
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            servers = clean_dns_servers(body.get("servers"))
+        except ValueError as e:
+            return jsonify({"success": False, "error": str(e)}), 400
+        os.makedirs(net_dir, exist_ok=True)
+        tmp = dns_want + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"servers": servers, "requested": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}, f)
+        os.replace(tmp, dns_want)
+        with open(dns_request, "w", encoding="utf-8") as f:          # wakes the host agent
+            f.write("dns\n")
+        logger.info(f"DNS servers requested: {', '.join(servers) or 'from DHCP / the console'}")
+        return jsonify({"success": True, "servers": servers})
+
     @app.route("/api/appliance/upgrade", methods=["POST"])
     @login_required
+    @owner
     def api_appliance_upgrade():
         if not is_appliance():
             return jsonify({"success": False,

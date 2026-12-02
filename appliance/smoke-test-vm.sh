@@ -12,6 +12,7 @@
 #      TLS, settings copied, an outage, recovery
 #   6b. security events: syslog (UDP and TCP 514) from a configured node is received
 #      and stored; one from any other address is refused
+#   6c. DNS servers set in the dashboard are applied by the host agent (ns-dns)
 #   7. uploading a release that cannot start is rolled back automatically
 #   8. the console menu: first login, static address, time zone, back to DHCP (console-test.py)
 #
@@ -218,6 +219,23 @@ sleep 4
 api "$BASE/api/security/activity?instance=$iid&range=1h" | jq -e '.receiver.rejected | map(.sender) | index("10.0.2.2") != null' >/dev/null \
   || die "the refused sender is not listed"
 pass "a message from an address that is not a configured node is refused and listed"
+
+# --------------------------------------------------------------- 6c. DNS servers
+step "6c. DNS servers set from the dashboard"
+dns_state() { api --max-time 5 "$BASE/api/appliance/dns" 2>/dev/null | jq -r '.status.state + " " + ((.status.servers // []) | join(","))' 2>/dev/null || true; }
+dns_set() {   # dns_set <json array> <expected servers csv>
+  [ "$(api -o "$WORK/resp.json" -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"servers\": $1}" "$BASE/api/appliance/dns")" = 200 ]     || die "the DNS servers were refused: $(cat "$WORK/resp.json")"
+  local i
+  for i in $(seq 60); do
+    sleep 3
+    [ "$(dns_state)" = "applied $2" ] && [ -n "$(running_version)" ] && return 0
+  done
+  die "the DNS servers were not applied (last: $(dns_state))"
+}
+[ "$(api -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"servers": ["not-an-ip"]}' "$BASE/api/appliance/dns")" = 400 ]   || die "a DNS server that is not an address was accepted"
+dns_set '["192.0.2.53", "198.51.100.53"]' "192.0.2.53,198.51.100.53"
+dns_set '[]' ""
+pass "DNS servers applied by the host agent and cleared again; the dashboard came back after its restart"
 
 # ----------------------------------------------------------------- 7. rollback
 step "7. A release that cannot start"

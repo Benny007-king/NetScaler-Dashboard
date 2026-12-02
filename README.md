@@ -37,6 +37,7 @@ Both are attached to every [GitHub Release](https://github.com/Benny007-king/Net
 - **Honest health colours**: service/application states render `UP` green, `DOWN` red, and `OUT OF SERVICE` / `PARTIAL-UP` / `DISABLED` / `UNKNOWN` amber.
 - **HTTPS on 443** with a cert signed by a **local CA** generated on first boot. Install the CA for warning-free HTTPS, upload your own PEM cert/key, or generate a CSR for your corporate CA — all from **Settings → TLS Certificate**.
 - **Authentication**: local admin account and/or **LDAP/Active Directory** (`AUTH_BACKENDS=local,ldap`) over plain LDAP, **StartTLS** or **LDAPS** (with optional certificate verification), with optional allowed-group enforcement.
+- **Permission levels**: *Read only*, *Write* and *Owner*, given to local users and groups and to AD / LDAP users and groups in **Settings → Users & permissions**. See [Users and permissions](#users-and-permissions).
 - **Applications / Services**: one search box over both tables (name, IP, port, type, state) and a state filter; shows Next-Gen Applications when a node has them, and falls back to classic **LB vServers** otherwise; **Services and Service Groups** are listed with their real runtime state (`UP` / `DOWN` / `OUT OF SERVICE` / `PARTIAL-UP`) and bound-member counts.
 - **Tabs follow the live primary**: Applications, Failover, Sessions, Security, Certificates and Unlock User open on the node currently holding the PRIMARY role, so they track a failover automatically.
 - **Failover details**: click a failover event to open it. It shows which address became what (`192.0.2.11 Secondary → Primary`, `192.0.2.10 Primary → Unknown`), **why** - an administrator's `force ha failover` / `set ha node -hastatus` / `reboot` with the user, address and GUI/CLI/API (from the appliance's CMD_EXECUTED lines), a forced change, a health failure (partial failure with the interface, complete failure, SSL card, route monitor, restart), **heartbeats lost** (the node stopped answering, or the link between the nodes failed while both still answer), both nodes primary - and both nodes **before and after**: role, health, HA status, how the peer saw it, whether the dashboard could reach it, heartbeats received, sync, interfaces, time in the role, the HA settings and the appliance's log lines around it. Both nodes are read every `HA_POLL_SECS` (15 s) in the background, so a failover is recorded with the state it happened in even when nobody has the dashboard open. See [Failover tab](#failover-tab).
@@ -60,12 +61,14 @@ netscaler-dashboard/
 ├── db.py                      # History + settings store: built-in SQLite or an external database
 ├── security.py                # Security tab: checklist detection, log-line parsing, syslog receiver
 ├── security_catalog.py        # The checklist entries: explanation, commands, how each is detected
+├── access.py                  # Permission levels (read / write / owner) and the accounts that get them
 ├── posture/                   # TLS test and security review
 │   ├── tls_scan.py            #   SSL Labs style test of one address (vendor-neutral)
 │   ├── review.py              #   rules, scoring and the report over applications (vendor-neutral)
 │   └── netscaler.py           #   NITRO -> applications, and the CLI that fixes a finding
 ├── tests/test_tls_scan.py     # The TLS test against local TLS servers
 ├── tests/test_posture.py      # The security review and the TLS test API against tests/fake_netscaler.py
+├── tests/test_access.py       # Permission levels, local and directory accounts, DNS setting, external address
 ├── tests/test_security.py     # Checklist, log lines, syslog, sessions - against tests/fake_netscaler.py
 ├── tests/test_platform.py     # License & Capacity, SDX - against the same stand-ins
 ├── tests/test_storage.py      # Storage tests, run against real database servers
@@ -77,7 +80,7 @@ netscaler-dashboard/
 │   ├── build-image.sh         #   Debian image -> customised disk -> OVA
 │   ├── make-upgrade.sh        #   packs the upgrade bundle
 │   ├── host-install.sh        #   installs rootfs/ (at build time and at upgrade time)
-│   ├── rootfs/                #   host files: systemd units, ns-dashboard, ns-upgrade, ns-console
+│   ├── rootfs/                #   host files: systemd units, ns-dashboard, ns-upgrade, ns-dns, ns-console
 │   ├── appliance.ovf.in       #   OVF descriptor template
 │   ├── smoke-test.sh          #   boots the OVA in QEMU: install, upgrade, rollback, console
 │   └── console-test.py        #   drives the console menu over the VM's serial port
@@ -170,7 +173,24 @@ Copy `.env.example` → `.env`. Notable keys: `APP_PORT` (default `443`), `APP_S
 - Default local admin is `admin` / `admin`; you are forced to change it on first login.
 - Reset it by deleting `auth_config.json` and restarting (on the appliance: console menu → *Reset the web admin password*).
 - The password is stored in `auth_config.json` only as a salted scrypt hash. A hash written by 1.16.0 or earlier (unsalted SHA-256) still signs in and is replaced on the first successful sign-in.
-- **LDAP/AD is configured in the UI** — open **Settings → LDAP / Active Directory**, enable it, fill in server / base DN / bind account / user attribute (and optional allowed-group DN), choose the **Encryption** (None, **StartTLS** on 389 or **LDAPS** on 636; optionally verify the domain controller's certificate against the public CAs or a CA you paste), and use **Test Connection** before saving. Active Directory with *LDAP server signing requirements = Require signing* refuses a plain bind with `strongerAuthRequired`: choose StartTLS or LDAPS (the domain controller needs a certificate). Test Connection notices this, tries StartTLS on the same port and selects it when it works. Settings persist to `ldap_config.json` (gitignored). The `LDAP_*` env vars in `.env` act as initial defaults. The local admin account always works regardless.
+- **LDAP/AD is configured in the UI** — open **Settings → LDAP / Active Directory**, enable it, fill in server / base DN / bind account / user attribute (and optional allowed-group DN), choose the **Encryption** (None, **StartTLS** on 389 or **LDAPS** on 636; optionally verify the domain controller's certificate against the public CAs or a CA you paste), and use **Test Connection** before saving. Active Directory with *LDAP server signing requirements = Require signing* refuses a plain bind with `strongerAuthRequired`: choose StartTLS or LDAPS (the domain controller needs a certificate). Test Connection notices this, tries StartTLS on the same port and says so (with a button to use it) - it never changes the choice by itself. Settings persist to `ldap_config.json` (gitignored). The `LDAP_*` env vars in `.env` act as initial defaults. The local admin account always works regardless.
+
+### Users and permissions
+
+| Level | May |
+|---|---|
+| **Read only** | see every tab, history and chart, export to Excel / PDF |
+| **Write** | also unlock AAA users, mark checklist items, accept risks / set exposure / publish servers in the security review, run TLS tests, save external addresses |
+| **Owner** | also every setting - instances, LDAP, database, certificates, DNS, upgrades - and the accounts |
+
+**Settings → Users & permissions** lists the accounts:
+
+- **Local users** sign in with *Local* on the login page, with a password set by an owner (at least 8 characters); they change it themselves from the link under their name. **Local groups** give their members a level.
+- **AD / LDAP users** (the name typed at sign-in - the LDAP *User Attribute*) and **AD / LDAP groups** (a full DN names exactly that group, nested membership included on Active Directory; a bare name matches any group of that name).
+- A user's level is the highest of their own entry and their groups'. **Directory users without an entry** get the default level chosen there, if they pass the LDAP *Allowed Group DN*; *No access* lets in only the users and groups listed. A user or group with an entry may sign in even outside the allowed group.
+- The built-in `admin` is always an owner (it cannot be locked out). A dashboard upgraded from 1.28 or earlier that already used LDAP keeps its directory users' full access (default *Owner*) until an owner chooses otherwise; a new one starts at *Read only*.
+- Levels are checked on the server on every request; the page hides what a level cannot do. A local account's change takes effect at once (a removed account is signed out); a directory user's level is found at sign-in.
+- Kept in `access.json` (password hashes only) and copied to an external database.
 
 ### Session timeout
 
@@ -280,7 +300,7 @@ The grade follows the structure of the SSL Labs rating guide - protocol support 
 | Availability | the virtual server or back-end services down (information only) |
 | Gateway hardening, Management plane | the hardening checklist's open items (not those the per-application rules already cover, and not those marked Done or Not relevant) |
 
-Each finding has a severity (critical, high, medium, low, info), the impact, the recommendation and the commands. Severities follow **exposure**: the Gateway counts as internet-facing, other servers by their address - set it per application. An application starts at 100 and loses 40 / 20 / 8 / 3 points per critical / high / medium / low finding (A >= 90, B >= 75, C >= 60, D >= 40, else F; an open critical caps it at D). The estate's score averages the applications and the platform, internet-facing applications and the platform counting twice. A finding can be **accepted as a risk** with a note: it stays in the report, marked, and is not counted. Exposure and accepted risks are kept per instance in `security_review.json` (copied to an external database). **CISO report (PDF)** - cover with the grade, risk and severity counts, executive summary, fix first, findings by area, the applications, every finding with impact, recommendation and commands, and how the score is made - and **Excel** (summary, applications, findings).
+Each finding has a severity (critical, high, medium, low, info), the impact, the recommendation and the commands. Severities follow **exposure**: the Gateway counts as internet-facing, other servers by their address - set it per application. An application starts at 100 and loses 40 / 20 / 8 / 3 points per critical / high / medium / low finding (A >= 90, B >= 75, C >= 60, D >= 40, else F; an open critical caps it at D). The estate's score averages the applications and the platform, internet-facing applications and the platform counting twice. A finding can be **accepted as a risk** with a note: it stays in the report, marked, and is not counted. Exposure and accepted risks are kept per instance in `security_review.json` (copied to an external database). **CISO report (PDF)** - a cover with the grade, risk and severity tiles, the executive summary and key messages; four charts (findings by severity and by area, applications by grade, the weakest applications); a **remediation plan** that groups the same fix across applications into one action, in windows of 7 days (critical, and high on internet-facing), 30 days (other high, medium on internet-facing) and 90 days (the rest), each with why it matters, what to do and the commands; the applications; findings and fixes per application; the Gateway and management plane; accepted risks; and how the score is made - and **Excel** (summary, applications, findings).
 
 **Other vendors.** The scanner (`posture/tls_scan.py`), the rules and the scoring (`posture/review.py`) are vendor-neutral and work on *applications* (a virtual server with its TLS settings, certificates, policies, back end). `posture/netscaler.py` reads NITRO into applications and supplies the NetScaler commands; an F5 BIG-IP or Avi adapter only has to do the same.
 
@@ -294,7 +314,7 @@ What goes into it:
 |---|---|---|
 | Session history | `nsd_sessions` | one row per session, same retention as the built-in store |
 | Failover history | `nsd_failover_events` | one row per HA change; `detail` holds both nodes before and after (JSON) |
-| A copy of the settings | `nsd_settings` | instances (**including NetScaler passwords**), the admin login (hash), LDAP settings, last HA state, checklist marks, security review marks |
+| A copy of the settings | `nsd_settings` | instances (**including NetScaler passwords**), the admin login (hash), LDAP settings, last HA state, checklist marks, security review marks, accounts and levels (hashes) |
 
 Not stored there: the TLS certificate and its CA, the session secret, and the database connection itself — those belong to one appliance.
 
@@ -323,12 +343,14 @@ python tests/test_storage.py postgresql://user:pw@host/scratchdb mysql://user:pw
 VM (Debian 13, minimal)
  ├─ ns-dashboard.service   runs the container: host networking, one bind mount (the data dir)
  ├─ ns-upgrade.path/.service   applies an uploaded upgrade - the only thing that talks to Docker
+ ├─ ns-dns.path/.service   applies the DNS servers set in Settings → Network & DNS
  ├─ ns-console             menu on the VM console: network, hostname, time zone, SSH, web-admin reset
  ├─ ns-issue.service       keeps the address on the console login screen current
  └─ /var/lib/ns-dashboard/data   config, LDAP, history DB, certificates - never part of an upgrade
 ```
 
 - **No Docker socket in the container.** The web app only validates an uploaded bundle and parks it in the data directory with a `request` flag. `ns-upgrade` on the host re-verifies it (product, version, SHA-256 of every part), loads the new image beside the running one, retags, restarts and polls `GET /healthz`. If the new version is not healthy within 150 s the previous image is retagged and restarted, and the UI reports a rollback.
+- **DNS from the dashboard.** **Settings → Network & DNS** (owners) writes the wanted servers into the data directory; `ns-dns` on the host accepts only IP addresses (at most three), never follows a link planted there, writes a systemd-networkd drop-in for both the DHCP and the static network file (so the servers win over DHCP's and the console's, `UseDNS=no`), reloads the network and restarts the dashboard so its container uses them. An empty list removes the drop-ins.
 - **No address clashes.** The container uses the host's network stack and Docker's bridge is disabled, so no `172.17.0.0/16` route exists in the appliance to shadow a NetScaler subnet.
 - **Unique per deployment.** The machine-id, SSH host keys, TLS CA/certificate and session secret are all created on first boot or first use — none are shipped in the image.
 - **One description of the host layer.** `appliance/host-install.sh` installs `appliance/rootfs/` both when the disk is built and when an upgrade carries newer host files.
@@ -419,9 +441,12 @@ python app.py            # serves HTTPS on :443 by default
 - `GET  /api/posture/review?node=...` — the security review (`fresh=1` reads the appliance again)
 - `POST /api/posture/mark` — `{ "app": "lb:Web_LB", "exposure": "internet" | "internal" | "" }` or `{ "key": "<finding key>", "accept": true, "note": "..." }`
 - `GET  /api/posture/tls/targets` — SSL virtual servers that can be tested, with their last result
+- `GET/POST /api/access` — accounts and levels (owner): `{ "action": "save" | "delete", "type": "local_user" | "local_group" | "ldap_user" | "ldap_group", "name": "...", "role": "read" | "write" | "owner", "password": "...", "members": [...] }`, `{ "action": "default", "ldap_default_role": "none" | "read" | "write" | "owner" }`
+- `GET/POST /api/appliance/dns` — the appliance's DNS servers (owner): `{ "servers": ["192.0.2.53"] }`, `[]` for DHCP / the console's
+- `POST /api/posture/mark` — `{ "external": "gateway:GW_VS", "ip": "203.0.113.10", "host": "gw.example.com" }` (empty `ip` removes it)
 - `GET  /api/posture/tls/config?key=lb:Web_LB` — the TLS view of a virtual server from the configuration
 - `POST /api/posture/mark` — `{ "published": "lb:Web_LB", "on": true }` adds a server to the live test
-- `POST /api/posture/tls/scan` — `{ "key": "gateway:GW_VS", "sni": "gw.example.com", "connect": "vip" | "dns" }`, returns a job · `GET /api/posture/tls/job/<id>` · `GET /api/posture/tls/result?key=...`
+- `POST /api/posture/tls/scan` — `{ "key": "gateway:GW_VS", "sni": "gw.example.com", "connect": "vip" | "external" | "dns" }`, returns a job · `GET /api/posture/tls/job/<id>` · `GET /api/posture/tls/result?key=...`
 - `POST /api/unlock-user` — `{ "node": "primary", "username": "user1" }`
 - `GET/POST /api/settings` — read/update nodes + mode
 - `GET  /api/database` — where data is stored, connection state, row counts
@@ -481,6 +506,8 @@ This runs the app with `APP_SSL=0`, `APP_PORT=8080`, `TRUST_PROXY=1` (so it hono
 - **Cluster shows no nodes:** confirm `primary` points at the CLIP and NITRO is reachable there. The members are read at their own NSIPs with the same account - the dashboard must reach those addresses too.
 - **LDAP: `strongerAuthRequired` (or `confidentialityRequired`):** the directory requires signing or encryption - set Encryption to StartTLS or LDAPS in Settings → LDAP. The domain controller needs a certificate; with *Verify* on, paste the CA that signed it.
 - **TLS test says the address cannot be reached:** the test runs from the dashboard; it needs a route to the virtual server's address and port.
+- **TLS test through NAT:** save the virtual server's **external address** (with its host name) on the TLS test, then *Connect to: the external address* - no DNS lookup is needed.
+- **A user sees no settings or cannot mark anything:** their level is *Read only* (or *Write* for the settings) - an owner changes it in Settings → Users & permissions.
 - **TLS test: "no TLS handshake succeeded":** the reasons per protocol are listed. Give the public host name (SNI) - a virtual server with SNI and no default certificate refuses a hello without it; if the VIP is published through NAT or a TLS-inspecting firewall sits on the way, choose *Connect to: the host name's address (DNS)*.
 - **CPU shows "—":** the appliance has no CPU reading at that moment (NetScaler reports 4294967295 then, typically right after a role change); it comes back by itself.
 

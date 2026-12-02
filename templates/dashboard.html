@@ -105,6 +105,10 @@
     .tls-target.active { border-color: rgba(59,130,246,.6); background: rgba(59,130,246,.1); }
     .yes { color: #6ee7b7; } .no { color: #fca5a5; } .meh { color: #fcd34d; }
     .rev-table td { vertical-align: middle; }
+    body.role-read .need-write, body:not(.role-owner) .need-owner { display: none !important; }
+    .lvl { display: inline-flex; align-items: center; font-size: .7rem; font-weight: 600; padding: .12rem .5rem; border-radius: 9999px; white-space: nowrap; }
+    .lvl-owner { background: rgba(16,185,129,.16); color: #6ee7b7; } .lvl-write { background: rgba(56,189,248,.16); color: #7dd3fc; }
+    .lvl-read { background: rgba(148,163,184,.16); color: #cbd5e1; } .lvl-none { background: rgba(239,68,68,.14); color: #fca5a5; }
     .set-nav { display: flex; align-items: center; gap: .7rem; width: 100%; min-width: 12rem; padding: .6rem .75rem; border-radius: .7rem; color: #cbd5e1; border: 1px solid transparent; transition: background .15s, border-color .15s, color .15s; }
     .set-nav:hover { background: rgba(51, 65, 85, .45); color: #fff; }
     .set-nav.active { background: rgba(59, 130, 246, .14); border-color: rgba(59, 130, 246, .35); color: #fff; }
@@ -142,7 +146,7 @@
     .chart-wrapper-line { position: relative; height: 160px; width: 100%; }
   </style>
 </head>
-<body class="p-4 md:p-8">
+<body class="p-4 md:p-8 role-{{ user_role }}">
 
 <div id="secModal" class="hidden fixed inset-0 bg-black/50 backdrop-blur-sm z-[110] flex items-center justify-center fade-in" role="dialog" aria-modal="true" aria-labelledby="secModalTitle" onclick="if(event.target===this)closeCheck()">
   <div class="glass-panel p-6 rounded-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
@@ -183,6 +187,16 @@
           <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M17 11h4M19 9v4"/></svg>
           <span class="min-w-0 text-left"><span class="block text-sm font-medium truncate">LDAP / Active Directory</span><span class="set-nav-sub block text-[11px] text-slate-500 truncate">Directory sign-in</span></span>
           <span class="set-nav-chip ml-auto" id="setChip-ldap"></span>
+        </button>
+        <button type="button" class="set-nav" data-pane="users" onclick="setSettingsPane('users')" role="tab" aria-controls="setpane-users">
+          <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.7-3.2 2.9-5 5.5-5s4.8 1.8 5.5 5"/><path d="M16 4.8a3 3 0 010 5.6M18 14.6c1.4.7 2.3 2.4 2.6 4.9"/></svg>
+          <span class="min-w-0 text-left"><span class="block text-sm font-medium truncate">Users &amp; permissions</span><span class="set-nav-sub block text-[11px] text-slate-500 truncate">Read, write, owner &mdash; local and AD</span></span>
+          <span class="set-nav-chip ml-auto" id="setChip-users"></span>
+        </button>
+        <button type="button" class="set-nav" data-pane="network" onclick="setSettingsPane('network')" role="tab" aria-controls="setpane-network">
+          <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
+          <span class="min-w-0 text-left"><span class="block text-sm font-medium truncate">Network &amp; DNS</span><span class="set-nav-sub block text-[11px] text-slate-500 truncate">DNS servers of the appliance</span></span>
+          <span class="set-nav-chip ml-auto" id="setChip-network"></span>
         </button>
         <button type="button" class="set-nav" data-pane="database" onclick="setSettingsPane('database')" role="tab" aria-controls="setpane-database">
           <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13"/><path d="M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/></svg>
@@ -269,6 +283,87 @@
               <button onclick="saveLdap()" id="ldapSaveBtn" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-sm border border-cyan-500 transition-colors">Save LDAP Settings</button>
               <span id="ldapMsg" class="text-xs basis-full" role="status" aria-live="polite"></span>
             </div>
+        </div>
+      </div>
+      <div class="set-pane hidden" id="setpane-users" data-pane="users" role="tabpanel">
+        <div class="mb-5">
+          <h3 class="text-xl font-semibold text-white">Users &amp; permissions</h3>
+          <p class="text-sm text-slate-400 mt-1">Who can sign in, and what each one may do. Local accounts sign in with <em>Local</em>, directory accounts with <em>LDAP</em>.</p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+          <div class="set-card"><span class="lvl lvl-read">Read only</span><p class="text-xs text-slate-400 mt-2">Every tab, charts, history and exports. Changes nothing.</p></div>
+          <div class="set-card"><span class="lvl lvl-write">Write</span><p class="text-xs text-slate-400 mt-2">Also acts: unlocks AAA users, marks checklist items, accepts risks and sets exposure in the review, runs TLS tests.</p></div>
+          <div class="set-card"><span class="lvl lvl-owner">Owner</span><p class="text-xs text-slate-400 mt-2">Also every setting: instances, LDAP, database, certificates, DNS, upgrades &mdash; and these accounts.</p></div>
+        </div>
+        <div class="set-card mb-4">
+          <div class="flex items-center justify-between gap-3 mb-3">
+            <div class="text-sm font-semibold text-white">Accounts and groups</div>
+            <button type="button" onclick="accessEdit()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium">+ Add</button>
+          </div>
+          <div class="table-container"><table class="text-sm">
+            <thead><tr><th>Type</th><th>Name</th><th>Level</th><th>Members / groups</th><th></th></tr></thead>
+            <tbody id="accessRows"><tr><td colspan="5" class="text-center text-slate-500 py-6">Loading…</td></tr></tbody>
+          </table></div>
+        </div>
+        <div id="accessForm" class="set-card mb-4 hidden">
+          <div class="text-sm font-semibold text-white mb-3" id="accessFormTitle">Add</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label for="accType" class="block text-xs text-slate-400 mb-1">Type</label>
+              <select id="accType" onchange="accessTypeChanged()" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
+                <option value="local_user">Local user</option><option value="local_group">Local group</option>
+                <option value="ldap_user">AD / LDAP user</option><option value="ldap_group">AD / LDAP group</option></select></div>
+            <div><label for="accRole" class="block text-xs text-slate-400 mb-1">Permission level</label>
+              <select id="accRole" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
+                <option value="read">Read only</option><option value="write">Write</option><option value="owner">Owner</option></select></div>
+            <div class="md:col-span-2"><label for="accName" class="block text-xs text-slate-400 mb-1" id="accNameLabel">User name</label>
+              <input id="accName" type="text" autocomplete="off" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
+              <p class="text-[11px] text-slate-500 mt-1" id="accNameHint"></p></div>
+            <div class="acc-local-user md:col-span-2"><label for="accPass" class="block text-xs text-slate-400 mb-1">Password <span id="accPassHint" class="text-slate-500"></span></label>
+              <input id="accPass" type="password" autocomplete="new-password" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
+            <div class="acc-local md:col-span-2"><div class="block text-xs text-slate-400 mb-1" id="accPickLabel">Groups</div>
+              <div id="accPick" class="flex flex-wrap gap-2 text-sm"></div></div>
+          </div>
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <button type="button" onclick="saveAccessEntry()" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium">Save</button>
+            <button type="button" onclick="$('accessForm').classList.add('hidden')" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm">Cancel</button>
+            <span id="accMsg" class="text-xs" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+        <div class="set-card">
+          <div class="text-sm font-semibold text-white mb-1">Directory users without an entry of their own</div>
+          <p class="text-xs text-slate-400 mb-3">A directory user who is not listed above and in no listed group gets this level &mdash; if they pass the <em>Allowed Group DN</em> of the LDAP settings (<span id="accAllowed" class="font-mono"></span>). Choose <em>No access</em> to let in only the users and groups listed.</p>
+          <div class="flex flex-wrap items-center gap-3">
+            <select id="accDefault" class="bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
+              <option value="none">No access</option><option value="read">Read only</option><option value="write">Write</option><option value="owner">Owner</option></select>
+            <button type="button" onclick="saveLdapDefault()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm border border-slate-600">Save</button>
+            <span id="accDefMsg" class="text-xs" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+      </div>
+      <div class="set-pane hidden" id="setpane-network" data-pane="network" role="tabpanel">
+        <div class="mb-5">
+          <h3 class="text-xl font-semibold text-white">Network &amp; DNS</h3>
+          <p class="text-sm text-slate-400 mt-1">The DNS servers the appliance uses &mdash; for the NetScalers&rsquo;, the directory&rsquo;s and the database&rsquo;s host names, and the TLS test&rsquo;s DNS lookups.</p>
+        </div>
+        <div class="set-card">
+          <dl class="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-2 text-sm mb-4">
+            <dt class="text-slate-500">In use now</dt><dd id="dnsInUse" class="text-white font-mono">&hellip;</dd>
+            <dt class="text-slate-500">Set here</dt><dd id="dnsSet" class="text-slate-300">&hellip;</dd>
+          </dl>
+          <div id="dnsEdit" class="hidden">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+              <div><label for="dns1" class="block text-xs text-slate-400 mb-1">DNS server 1</label><input id="dns1" type="text" placeholder="192.0.2.53" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono"></div>
+              <div><label for="dns2" class="block text-xs text-slate-400 mb-1">DNS server 2</label><input id="dns2" type="text" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono"></div>
+              <div><label for="dns3" class="block text-xs text-slate-400 mb-1">DNS server 3</label><input id="dns3" type="text" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono"></div>
+            </div>
+            <p class="text-[11px] text-slate-500 mb-3">They take the place of the servers from DHCP or the console menu. Applying restarts the dashboard (about 15 seconds) so it uses them. Clearing them gives the DHCP or console servers back.</p>
+            <div class="flex flex-wrap items-center gap-3">
+              <button type="button" id="dnsSaveBtn" onclick="saveDns(false)" class="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium disabled:opacity-50">Apply</button>
+              <button type="button" onclick="saveDns(true)" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm border border-slate-600">Use DHCP / console servers</button>
+              <span id="dnsMsg" class="text-xs" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+          <p id="dnsHostNote" class="hidden text-xs text-slate-400">This dashboard is not running as the appliance: its DNS comes from the host it runs on (or <span class="font-mono">docker run --dns</span>).</p>
         </div>
       </div>
       <div class="set-pane hidden" id="setpane-database" data-pane="database" role="tabpanel">
@@ -416,7 +511,11 @@
     <button id="refreshBtn" type="button" onclick="forceRefresh()" class="bg-blue-600 hover:bg-blue-500 text-white p-2 rounded-lg transition-all shadow-lg active:scale-95">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
     </button>
-    <button onclick="openSettings()" class="bg-slate-700 hover:bg-slate-600 text-white p-2 rounded-lg transition-all ml-1" title="Settings">
+    <span class="hidden lg:flex flex-col items-end leading-tight px-1" title="Signed in{{ ' through LDAP' if user_backend == 'ldap' else '' }}">
+      <span class="text-xs text-white font-medium max-w-[10rem] truncate">{{ user_name }}</span>
+      <span class="text-[10px] {{ 'text-emerald-300' if user_role == 'owner' else ('text-sky-300' if user_role == 'write' else 'text-slate-400') }}">{{ user_role_label }}{% if user_backend == 'local' %} · <a href="/change-password" class="underline decoration-dotted hover:text-white">password</a>{% endif %}</span>
+    </span>
+    <button onclick="openSettings()" class="need-owner bg-slate-700 hover:bg-slate-600 text-white p-2 rounded-lg transition-all ml-1" title="Settings">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
     </button>
     <form method="post" action="/logout" class="inline-flex m-0"><button type="submit" class="bg-red-500/10 hover:bg-red-500/20 text-red-400 p-2 rounded-lg transition-all border border-red-500/20" title="Logout" aria-label="Log out">
@@ -440,7 +539,7 @@
     <button onclick="setActiveTab('sessions')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="sessions">Sessions</button>
     <button onclick="setActiveTab('security')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="security">Security</button>
     <button onclick="setActiveTab('certificates')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="certificates">Certificates</button>
-    <button onclick="setActiveTab('unlock')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="unlock">Unlock User</button>
+    <button onclick="setActiveTab('unlock')" class="need-write tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="unlock">Unlock User</button>
   </div>
 
   <section class="panel hidden fade-in" id="panel-wall">
@@ -955,6 +1054,8 @@ function parseDateFlexible(v) {
 // The zone the dashboard itself works in (the appliance's time zone), so times
 // read the same in every browser.
 const APP_TZ = {{ app_tz|tojson }};
+const ME = {{ {'name': user_name, 'role': user_role, 'label': user_role_label, 'backend': user_backend}|tojson }};
+const CAN_WRITE = ME.role === 'write' || ME.role === 'owner';
 
 function formatILTime(isoStr) {
     if (!isoStr) return '';
@@ -1127,6 +1228,8 @@ async function openSettings() {
     loadLdapSettings();
     loadAppliance();
     loadDatabase();
+    loadAccess();
+    loadDns();
     let pane = 'general';
     try { pane = localStorage.getItem('nsd.settingsPane') || 'general'; } catch (e) { /* storage blocked */ }
     setSettingsPane(pane);
@@ -1146,6 +1249,7 @@ function setSettingsPane(name) {
         b.setAttribute('aria-selected', on ? 'true' : 'false');
     });
     const own = { ldap: 'LDAP saves with its own button.', database: 'The database saves with its own button.',
+                  users: 'Accounts save with their own buttons.', network: 'DNS servers apply with their own button.',
                   certificate: 'The certificate is uploaded with its own button.', software: 'An upgrade installs with its own button.' };
     const hint = $('setFooterHint');
     if (hint) hint.textContent = (own[name] ? own[name] + ' ' : '') + 'Save & Apply keeps General and NetScaler instances.';
@@ -1327,6 +1431,145 @@ async function saveDatabase() {
     }
 }
 
+
+// --- USERS & PERMISSIONS ---
+const ACC = { data: null, edit: null };
+const ACC_TYPES = { local_user: 'Local user', local_group: 'Local group', ldap_user: 'AD / LDAP user', ldap_group: 'AD / LDAP group' };
+function lvlPill(r) { return `<span class="lvl lvl-${r}">${escapeHtml(({ none: 'No access', read: 'Read only', write: 'Write', owner: 'Owner' })[r] || r)}</span>`; }
+
+async function loadAccess() {
+    const r = await getJSON('/api/access');
+    if (!r.ok) { $('accessRows').innerHTML = `<tr><td colspan="5" class="text-center text-red-400 py-6">${escapeHtml(r.data.error || 'Could not be read.')}</td></tr>`; return; }
+    ACC.data = r.data;
+    renderAccess();
+}
+
+function accRows() {
+    const d = ACC.data, rows = [];
+    d.local_users.forEach(u => rows.push({ type: 'local_user', name: u.username, role: u.role,
+        extra: d.local_groups.filter(g => g.members.some(m => m.toLowerCase() === u.username.toLowerCase())).map(g => g.name).join(', ') || '—',
+        sub: u.last_login ? 'last sign-in ' + formatILTime(u.last_login) : 'never signed in' }));
+    d.local_groups.forEach(g => rows.push({ type: 'local_group', name: g.name, role: g.role, extra: g.members.join(', ') || 'no members' }));
+    d.ldap_users.forEach(u => rows.push({ type: 'ldap_user', name: u.username, role: u.role, extra: '—' }));
+    d.ldap_groups.forEach(g => rows.push({ type: 'ldap_group', name: g.group, role: g.role, extra: 'members in the directory' }));
+    return rows;
+}
+
+function renderAccess() {
+    const d = ACC.data, rows = accRows();
+    $('accessRows').innerHTML = `<tr><td class="text-xs text-slate-400">Local user</td><td class="text-white">${escapeHtml(d.builtin_admin)} <span class="text-[11px] text-slate-500">built-in</span></td><td>${lvlPill('owner')}</td><td class="text-xs text-slate-500">always an owner</td><td></td></tr>`
+        + rows.map((x, i) => `<tr>
+            <td class="text-xs text-slate-400 whitespace-nowrap">${ACC_TYPES[x.type]}</td>
+            <td class="text-white break-all">${escapeHtml(x.name)}${x.sub ? `<span class="block text-[11px] text-slate-500">${escapeHtml(x.sub)}</span>` : ''}</td>
+            <td>${lvlPill(x.role)}</td>
+            <td class="text-xs text-slate-400 break-words">${escapeHtml(x.extra)}</td>
+            <td class="text-right whitespace-nowrap"><button class="mark-btn" onclick="accessEdit(${i})">Edit</button> <button class="mark-btn" onclick="deleteAccessEntry(${i})">Remove</button></td></tr>`).join('');
+    $('accDefault').value = d.ldap_default_role;
+    $('accAllowed').textContent = d.allowed_group_dn || 'none set - every directory user passes';
+    setChip('users', String(rows.length + 1));
+}
+
+function accessEdit(i) {
+    const x = (i === undefined) ? null : accRows()[i];
+    ACC.edit = x;
+    $('accessFormTitle').textContent = x ? `Change ${ACC_TYPES[x.type].toLowerCase()} ${x.name}` : 'Add an account or a group';
+    $('accType').value = x ? x.type : 'local_user';
+    $('accType').disabled = !!x;
+    $('accName').value = x ? x.name : '';
+    $('accName').disabled = !!x;
+    $('accRole').value = x ? x.role : 'read';
+    $('accPass').value = '';
+    $('accMsg').textContent = '';
+    accessTypeChanged();
+    $('accessForm').classList.remove('hidden');
+    $('accessForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    (x ? $('accRole') : $('accName')).focus();
+}
+
+function accessTypeChanged() {
+    const t = $('accType').value, d = ACC.data, x = ACC.edit;
+    document.querySelectorAll('#accessForm .acc-local-user').forEach(e => e.classList.toggle('hidden', t !== 'local_user'));
+    document.querySelectorAll('#accessForm .acc-local').forEach(e => e.classList.toggle('hidden', !t.startsWith('local_')));
+    $('accNameLabel').textContent = { local_user: 'User name', local_group: 'Group name', ldap_user: 'Directory user name', ldap_group: 'Directory group' }[t];
+    $('accNameHint').textContent = { local_user: 'Signs in with "Local" on the login page.',
+        local_group: 'Its members get its level (or their own, whichever is higher).',
+        ldap_user: `As typed at sign-in - the LDAP "User Attribute" (e.g. sAMAccountName).`,
+        ldap_group: 'A full DN (CN=NetScaler-Read,OU=Groups,DC=corp,DC=example,DC=com) names exactly that group, nested membership included on AD; a bare name matches any group of that name.' }[t];
+    $('accPassHint').textContent = x ? '(leave blank to keep)' : `(at least ${d.min_password} characters)`;
+    if (t === 'local_user') {
+        $('accPickLabel').textContent = 'Member of';
+        $('accPick').innerHTML = d.local_groups.length ? d.local_groups.map(g => {
+            const on = x && g.members.some(m => m.toLowerCase() === x.name.toLowerCase());
+            return `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" class="accPickBox accent-blue-500" value="${escapeHtml(g.name)}" ${on ? 'checked' : ''}> ${escapeHtml(g.name)} ${lvlPill(g.role)}</label>`;
+        }).join('') : '<span class="text-xs text-slate-500">No local groups yet.</span>';
+    } else if (t === 'local_group') {
+        $('accPickLabel').textContent = 'Members';
+        const g = x ? d.local_groups.find(y => y.name === x.name) : null;
+        $('accPick').innerHTML = d.local_users.length ? d.local_users.map(u => {
+            const on = g && g.members.some(m => m.toLowerCase() === u.username.toLowerCase());
+            return `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" class="accPickBox accent-blue-500" value="${escapeHtml(u.username)}" ${on ? 'checked' : ''}> ${escapeHtml(u.username)}</label>`;
+        }).join('') : '<span class="text-xs text-slate-500">No local users yet.</span>';
+    }
+}
+
+async function saveAccessEntry() {
+    const t = $('accType').value, picks = [...document.querySelectorAll('#accPick .accPickBox:checked')].map(c => c.value);
+    const body = { action: 'save', type: t, name: $('accName').value.trim(), role: $('accRole').value };
+    if (t === 'local_user') { body.password = $('accPass').value; body.groups = picks; }
+    if (t === 'local_group') body.members = picks;
+    const r = await getJSON('/api/access', { method: 'POST', body: JSON.stringify(body) });
+    if (!r.ok || !r.data.success) { $('accMsg').innerHTML = `<span class="text-red-400">✖ ${escapeHtml(r.data.error || 'Not saved')}</span>`; return; }
+    $('accessForm').classList.add('hidden');
+    loadAccess();
+}
+
+async function deleteAccessEntry(i) {
+    const x = accRows()[i];
+    if (!x || !confirm(`Remove ${ACC_TYPES[x.type].toLowerCase()} "${x.name}"?` + (x.type === 'local_user' ? ' The account can no longer sign in.' : ''))) return;
+    const r = await getJSON('/api/access', { method: 'POST', body: JSON.stringify({ action: 'delete', type: x.type, name: x.name }) });
+    if (!r.ok || !r.data.success) { alert(r.data.error || 'Not removed'); return; }
+    loadAccess();
+}
+
+async function saveLdapDefault() {
+    const r = await getJSON('/api/access', { method: 'POST', body: JSON.stringify({ action: 'default', ldap_default_role: $('accDefault').value }) });
+    $('accDefMsg').innerHTML = (r.ok && r.data.success) ? '<span class="text-green-400">✔ Saved</span>' : `<span class="text-red-400">✖ ${escapeHtml(r.data.error || 'Not saved')}</span>`;
+}
+
+// --- NETWORK & DNS ---
+async function loadDns() {
+    const r = await getJSON('/api/appliance/dns');
+    if (!r.ok) { $('dnsInUse').textContent = r.data.error || 'Could not be read.'; return; }
+    const d = r.data;
+    $('dnsInUse').textContent = (d.in_use || []).join(', ') || 'none';
+    const set = d.configured;
+    $('dnsSet').innerHTML = set && set.length ? `<span class="font-mono text-white">${escapeHtml(set.join(', '))}</span>` : '<span class="text-slate-400">nothing &mdash; the servers from DHCP or the console menu apply</span>';
+    const st = d.status || {};
+    if (d.pending) $('dnsMsg').innerHTML = '<span class="text-slate-400">Being applied…</span>';
+    else if (st.state === 'failed') $('dnsMsg').innerHTML = `<span class="text-red-400">✖ ${escapeHtml(st.message || '')}</span>`;
+    else if (st.state === 'applied') $('dnsMsg').innerHTML = `<span class="text-slate-400">${escapeHtml(st.message || '')} ${st.updated ? '(' + escapeHtml(formatILTime(st.updated)) + ')' : ''}</span>`;
+    $('dnsEdit').classList.toggle('hidden', !d.appliance);
+    $('dnsHostNote').classList.toggle('hidden', !!d.appliance);
+    ['dns1', 'dns2', 'dns3'].forEach((id, i) => { $(id).value = (set || [])[i] || ''; });
+    setChip('network', set && set.length ? String(set.length) : (d.appliance ? 'DHCP' : 'host'));
+}
+
+async function saveDns(clear) {
+    const servers = clear ? [] : ['dns1', 'dns2', 'dns3'].map(id => $(id).value.trim()).filter(Boolean);
+    if (!clear && !servers.length) { $('dnsMsg').innerHTML = '<span class="text-amber-300">Enter at least one server, or choose DHCP / console servers.</span>'; return; }
+    const btn = $('dnsSaveBtn'); btn.disabled = true;
+    const r = await getJSON('/api/appliance/dns', { method: 'POST', body: JSON.stringify({ servers }) });
+    btn.disabled = false;
+    if (!r.ok || !r.data.success) { $('dnsMsg').innerHTML = `<span class="text-red-400">✖ ${escapeHtml(r.data.error || 'Not applied')}</span>`; return; }
+    $('dnsMsg').innerHTML = '<span class="text-slate-300">Applying &mdash; the dashboard restarts in a moment and this page reconnects by itself…</span>';
+    let tries = 0;
+    const poll = setInterval(async () => {
+        tries += 1;
+        const q = await getJSON('/api/appliance/dns', { headers: { 'X-Idle-Refresh': '1' } });
+        if ((q.ok && !q.data.pending && q.data.status && q.data.status.state) || tries > 40) { clearInterval(poll); loadDns(); }
+    }, 3000);
+}
+
 // --- LDAP SETTINGS ---
 function onLdapToggle() {
     const on = $('setLdapEnabled').checked;
@@ -1415,10 +1658,9 @@ async function testLdap() {
     const r = await getJSON('/api/ldap-test', { method: 'POST', body: JSON.stringify(ldapPayload()) });
     btn.disabled = false; btn.textContent = 'Test Connection';
     if (r.expired) return;
-    if (r.data && r.data.suggest) {          // the directory wants signing and StartTLS works
-        $('setLdapSec').value = r.data.suggest;
-        onLdapSec(false);
-        msg.innerHTML = `<span class="text-amber-300">⚠ ${escapeHtml(r.data.message)}</span>`;
+    if (r.data && r.data.suggest) {          // the directory wants signing and StartTLS works: say so, change nothing
+        msg.innerHTML = `<span class="text-amber-300">⚠ ${escapeHtml(r.data.message)}</span>
+            <button type="button" class="ml-2 px-2 py-0.5 rounded-md bg-cyan-700 hover:bg-cyan-600 text-white text-[11px]" onclick="$('setLdapSec').value='starttls';onLdapSec(true);testLdap()">Use StartTLS</button>`;
         return;
     }
     msg.innerHTML = (r.ok && r.data.success)
@@ -2746,6 +2988,21 @@ async function setPublished(on) {
     await loadTls();
 }
 
+async function saveExternal(clear) {
+    const t = TLS.targets.find(x => x.key === TLS.sel);
+    if (!t) return;
+    const body = { external: t.key, ip: clear ? '' : ($('extIp')?.value || '').trim(), host: clear ? '' : ($('extHost')?.value || '').trim() };
+    if (!clear && !body.ip) { alert('Enter the IP address clients reach.'); return; }
+    const r = await getJSON('/api/posture/mark', { method: 'POST', body: JSON.stringify(body) });
+    if (!r.ok) { alert(r.data.error || 'Could not be saved.'); return; }
+    t.connect = clear ? 'vip' : 'external';
+    if (!clear && body.host) t.sni = body.host;
+    const keep = TLS.sel, view = TLS.view;
+    await loadTls();
+    TLS.targets.forEach(x => { if (x.key === keep) x.connect = clear ? 'vip' : 'external'; });
+    selectTls(keep, view);
+}
+
 async function runTls() {
     const t = TLS.targets.find(x => x.key === TLS.sel);
     if (!t) return;
@@ -2798,21 +3055,35 @@ function tlsHead(t) {
         <button type="button" onclick="setTlsView('live')" ${t.live ? '' : 'disabled title="Add it to the live test first"'} class="px-3 py-1.5 ${TLS.view === 'live' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white disabled:opacity-40 disabled:hover:text-slate-300'}">Live test</button>
         <button type="button" onclick="setTlsView('config')" class="px-3 py-1.5 ${TLS.view === 'config' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'}">Configuration</button></div>`;
     const pub = t.kind === 'gateway' ? '' : (t.published
-        ? `<button type="button" onclick="setPublished(false)" class="text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white">Remove from the live test</button>`
-        : `<button type="button" onclick="setPublished(true)" class="text-xs px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white border border-sky-600" title="For a server that is published to clients: the test connects to it like the Gateway test">Add to the live test (published)</button>`);
+        ? `<button type="button" onclick="setPublished(false)" class="need-write text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white">Remove from the live test</button>`
+        : `<button type="button" onclick="setPublished(true)" class="need-write text-xs px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white border border-sky-600" title="For a server that is published to clients: the test connects to it like the Gateway test">Add to the live test (published)</button>`);
     let controls = '';
     if (TLS.view === 'live') {
-        const connect = t.connect || res?.target?.connect || 'vip';
+        const ext = t.external;
+        const connect = t.connect || res?.target?.connect || (ext ? 'external' : 'vip');
         controls = `<div class="flex flex-wrap items-end gap-2 mt-4">
           <div><label for="tlsSni" class="block text-[11px] text-slate-400 mb-1">Host name (SNI)</label>
             <input id="tlsSni" type="text" value="${escapeHtml(t.sni || res?.target?.sni || '')}" placeholder="gateway.example.com" spellcheck="false" autocomplete="off" class="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg py-2 px-3 w-64" onkeydown="if(event.key==='Enter')runTls()"></div>
           <div><label for="tlsConnect" class="block text-[11px] text-slate-400 mb-1">Connect to</label>
             <select id="tlsConnect" class="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg py-2 px-3">
               <option value="vip" ${connect === 'vip' ? 'selected' : ''}>The virtual server address (${escapeHtml(t.ip)})</option>
+              ${ext ? `<option value="external" ${connect === 'external' ? 'selected' : ''}>The external address (${escapeHtml(ext.ip)})</option>` : ''}
               <option value="dns" ${connect === 'dns' ? 'selected' : ''}>The host name&rsquo;s address (DNS)</option></select></div>
-          <button onclick="runTls()" ${run ? 'disabled' : ''} class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2 rounded-lg font-medium">${run ? 'Testing… <span id="tlsElapsed"></span>' : (t.last ? 'Test again' : 'Run the test')}</button>
+          <button onclick="runTls()" ${run ? 'disabled' : ''} class="need-write bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2 rounded-lg font-medium">${run ? 'Testing… <span id="tlsElapsed"></span>' : (t.last ? 'Test again' : 'Run the test')}</button>
           ${res ? '<button onclick="exportTls()" class="bg-red-700 hover:bg-red-600 text-white text-sm px-4 py-2 rounded-lg border border-red-600">PDF</button>' : ''}
-        </div>`;
+        </div>
+        <details class="mt-3 need-write" ${ext ? '' : ''}>
+          <summary class="text-xs text-sky-300 cursor-pointer select-none">External address ${ext ? `<span class="text-slate-400">&mdash; ${escapeHtml(ext.host || '')} → <span class="font-mono">${escapeHtml(ext.ip)}</span></span>` : '<span class="text-slate-500">&mdash; like a DNS A record, so the test needs no DNS</span>'}</summary>
+          <div class="flex flex-wrap items-end gap-2 mt-2 p-3 rounded-lg bg-slate-900/50 border border-slate-700/60">
+            <div><label for="extHost" class="block text-[11px] text-slate-400 mb-1">Host name</label>
+              <input id="extHost" type="text" value="${escapeHtml(ext?.host || t.sni || '')}" placeholder="gateway.example.com" spellcheck="false" autocomplete="off" class="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg py-1.5 px-3 w-60"></div>
+            <div><label for="extIp" class="block text-[11px] text-slate-400 mb-1">IP address clients reach</label>
+              <input id="extIp" type="text" value="${escapeHtml(ext?.ip || '')}" placeholder="203.0.113.10" spellcheck="false" autocomplete="off" class="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg py-1.5 px-3 w-44 font-mono"></div>
+            <button type="button" onclick="saveExternal(false)" class="text-sm px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white border border-slate-600">Save</button>
+            ${ext ? '<button type="button" onclick="saveExternal(true)" class="text-sm px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white">Remove</button>' : ''}
+            <p class="basis-full text-[11px] text-slate-500">For a virtual server published through NAT: the test connects to this address and sends the host name as SNI, without asking DNS.</p>
+          </div>
+        </details>`;
     } else if (TLS.config && !TLS.config.error) {
         controls = `<div class="flex flex-wrap items-end gap-2 mt-4"><button onclick="exportTls()" class="bg-red-700 hover:bg-red-600 text-white text-sm px-4 py-2 rounded-lg border border-red-600">PDF</button></div>`;
     }
@@ -2884,7 +3155,8 @@ function renderTlsMain(t) {
             <p>The host name is sent as SNI &mdash; give the public name the clients use. Only handshakes and one GET; nothing is changed.</p></div>`;
         return;
     }
-    const dns = res.target?.connect === 'dns' ? ` · ${escapeHtml(res.target.sni)} → ${escapeHtml(res.target.ip)}` : ` · ${escapeHtml(res.target?.ip || '')}`;
+    const dns = res.target?.connect === 'dns' ? ` · ${escapeHtml(res.target.sni)} → ${escapeHtml(res.target.ip)} (DNS)`
+        : res.target?.connect === 'external' ? ` · external address ${escapeHtml(res.target.ip)}` : ` · ${escapeHtml(res.target?.ip || '')}`;
     if (!res.reachable || res.grade === '-') {
         const pe = Object.entries(res.probe_errors || {}), oe = Object.entries(res.openssl_errors || {});
         $('tlsMain').innerHTML = head + `<div class="py-4">
@@ -3119,7 +3391,7 @@ function revFinding(f, id, showApp) {
           <span class="text-white text-sm font-medium">${escapeHtml(f.title)}</span>
           ${showApp ? `<span class="text-[11px] text-slate-400 font-mono">${escapeHtml(f.app)}</span>${f.exposure === 'internet' ? '<span class="text-[10px] text-sky-300 border border-sky-500/30 rounded px-1">internet</span>' : ''}` : ''}
           <span class="text-[11px] text-slate-500">${escapeHtml(f.category)}</span>
-          <span class="ml-auto">${acc ? `<button class="mark-btn" onclick="acceptFinding('${id}', false)">Undo accept</button>` : `<button class="mark-btn" onclick="showAccept('${id}')">Accept risk</button>`}</span>
+          <span class="ml-auto">${acc ? `<button class="mark-btn need-write" onclick="acceptFinding('${id}', false)">Undo accept</button>` : `<button class="mark-btn need-write" onclick="showAccept('${id}')">Accept risk</button>`}</span>
         </div>
         ${f.detail ? `<div class="text-xs text-slate-400 mt-1 break-words">${escapeHtml(f.detail)}</div>` : ''}
         ${(f.evidence || []).length && f.rule.startsWith('checklist.') ? `<div class="text-[11px] text-slate-500 mt-1 break-words">${escapeHtml(f.evidence.join(' · '))}</div>` : ''}
@@ -3175,7 +3447,7 @@ function renderReviewApps() {
             <td class="text-white font-medium">${escapeHtml(a.name)}${a.behind && a.behind.length ? `<span class="block text-[11px] text-slate-500 font-normal">→ ${escapeHtml(a.behind.slice(0, 3).join(', '))}${a.behind.length > 3 ? ' …' : ''}</span>` : ''}</td>
             <td class="text-xs">${escapeHtml(KIND_LABEL[a.kind] || a.kind)}</td>
             <td class="font-mono text-xs text-blue-300">${escapeHtml(a.vip)}:${a.port} <span class="text-slate-500">${escapeHtml(a.protocol || '')}</span></td>
-            <td onclick="event.stopPropagation()"><select class="bg-slate-800 border border-slate-700 text-xs rounded-md py-1 px-1.5 ${a.exposure === 'internet' ? 'text-sky-300' : 'text-slate-300'}" onchange="setExposure('${escapeHtml(key)}', this.value)" aria-label="Exposure of ${escapeHtml(a.name)}">
+            <td onclick="event.stopPropagation()"><select ${CAN_WRITE ? '' : 'disabled'} class="bg-slate-800 border border-slate-700 text-xs rounded-md py-1 px-1.5 ${a.exposure === 'internet' ? 'text-sky-300' : 'text-slate-300'}" onchange="setExposure('${escapeHtml(key)}', this.value)" aria-label="Exposure of ${escapeHtml(a.name)}">
                 <option value="internet" ${a.exposure === 'internet' ? 'selected' : ''}>Internet-facing</option><option value="internal" ${a.exposure === 'internal' ? 'selected' : ''}>Internal</option>
                 ${a.exposure_set ? '<option value="">(guess again)</option>' : ''}</select>${a.exposure_set ? '' : '<span class="block text-[10px] text-slate-500">guessed</span>'}</td>
             <td>${tls}</td>
@@ -3221,93 +3493,311 @@ function exportReview(kind) {
         XLSX.writeFile(wb, name + '.xlsx');
         return;
     }
+    cisoReport(d, name);
+}
+
+// ===================================================================== CISO report (PDF)
+// Charts are drawn with Chart.js on a canvas that is never shown and placed in the PDF as images.
+function pdfChart(config, w, h) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const bg = { id: 'pdfBg', beforeDraw: ch => { const x = ch.ctx; x.save(); x.globalCompositeOperation = 'destination-over'; x.fillStyle = '#ffffff'; x.fillRect(0, 0, ch.width, ch.height); x.restore(); } };
+    const o = config.options || {};
+    const chart = new Chart(c.getContext('2d'), Object.assign({}, config, {
+        plugins: [bg].concat(config.plugins || []),
+        options: Object.assign({}, o, { responsive: false, animation: false, devicePixelRatio: 3,
+            plugins: Object.assign({ legend: { labels: { color: '#334155', boxWidth: 10, font: { size: 11 } } } }, o.plugins || {}) }),
+    }));
+    const url = c.toDataURL('image/png');
+    chart.destroy();
+    return url;
+}
+
+const PLAN_TITLE = {
+    'tls.ssl3': 'Disable SSL 3.0', 'tls.old': 'Turn off TLS 1.0 and 1.1', 'tls.no12': 'Enable TLS 1.2 and 1.3', 'tls.no13': 'Enable TLS 1.3',
+    'tls.weak_ciphers': 'Remove weak cipher suites', 'tls.default_ciphers': 'Replace the built-in DEFAULT cipher group',
+    'tls.hsts': 'Turn on HSTS (one year)', 'tls.hsts_short': 'Lengthen HSTS to at least 180 days',
+    'cert.expired': 'Renew expired certificates', 'cert.expiring': 'Renew certificates that expire soon',
+    'cert.weak_key': 'Replace certificates with keys under 2048 bits', 'cert.weak_sig': 'Reissue SHA-1 / MD5 signed certificates',
+    'cert.self_signed': 'Replace self-signed certificates', 'cert.none': 'Bind a server certificate',
+    'http.cleartext': 'Move plain-HTTP applications to HTTPS', 'tls.passthrough': 'Terminate TLS on the NetScaler instead of passing it through',
+    'backend.old_tls': 'Allow only TLS 1.2 and later towards the back ends', 'backend.plain': 'Encrypt traffic to the back-end servers',
+    'web.no_waf': 'Put a Web App Firewall in front of the web applications', 'web.waf_partial': 'Extend the Web App Firewall to every application',
+    'web.no_bot': 'Consider bot management for internet-facing logins', 'web.headers': 'Add security headers',
+    'web.http_profile': 'Drop malformed HTTP requests', 'scan.grade': 'Raise the TLS test grades',
+};
+const PLAN_BUCKETS = [
+    { key: 'now', title: 'Now - within 7 days', note: 'Critical findings, and high ones on internet-facing applications.', color: [220, 38, 38] },
+    { key: 'next', title: 'Next - within 30 days', note: 'Other high findings, and medium ones on internet-facing applications.', color: [234, 88, 12] },
+    { key: 'later', title: 'Planned - within 90 days', note: 'Medium findings on internal applications, and low ones.', color: [37, 99, 235] },
+];
+
+function remediationPlan(d) {
+    const live = revRows(d).filter(f => !f.accepted && f.severity !== 'info');
+    const groups = {};
+    live.forEach(f => {
+        const g = groups[f.rule] || (groups[f.rule] = { rule: f.rule, items: [], sev: 4, internet: false });
+        g.items.push(f);
+        g.sev = Math.min(g.sev, SEV_ORDER.indexOf(f.severity));
+        g.internet = g.internet || f.exposure === 'internet' || f.kind === 'platform';
+    });
+    const out = { now: [], next: [], later: [] };
+    Object.values(groups).forEach(g => {
+        const sev = SEV_ORDER[g.sev];
+        const bucket = sev === 'critical' || (sev === 'high' && g.internet) ? 'now'
+            : sev === 'high' || (sev === 'medium' && g.internet) ? 'next' : 'later';
+        const f0 = g.items[0];
+        out[bucket].push({
+            severity: sev, title: PLAN_TITLE[g.rule] || f0.title.replace(/ \(partly\)$/, ''),
+            apps: [...new Set(g.items.map(f => f.app))], why: f0.impact || f0.detail || '',
+            how: f0.recommendation || '', count: g.items.length,
+            fix: ((g.items.find(f => (f.fix || []).length) || {}).fix || []).join('\n').split('\n').filter(Boolean),
+        });
+    });
+    Object.values(out).forEach(l => l.sort((a, b) => SEV_ORDER.indexOf(a.severity) - SEV_ORDER.indexOf(b.severity) || b.count - a.count));
+    return out;
+}
+
+function cisoReport(d, name) {
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-    const W = doc.internal.pageSize.getWidth();
-    // ---- cover / executive summary
-    doc.setFillColor(15, 23, 42); doc.rect(0, 0, W, 38, 'F');
-    doc.setTextColor(255); doc.setFontSize(20); doc.setFont('helvetica', 'bold');
-    doc.text('Security posture report', 14, 18);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(203, 213, 225);
-    doc.text(pdfText(`${d.meta.instance || ''}  |  ${d.meta.vendor || 'NetScaler'} ${d.meta.version || ''}  |  node ${d.meta.node_ip || ''}`), 14, 26);
-    doc.text(pdfText(`Generated ${new Date(d.meta.generated).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false })}`), 14, 32);
-    pdfGrade(doc, d.grade, 14, 46, 28);
-    doc.setTextColor(15, 23, 42); doc.setFontSize(22); doc.setFont('helvetica', 'bold');
-    doc.text(`${d.score} / 100`, 48, 58);
-    doc.setFontSize(11); doc.setFont('helvetica', 'normal');
-    doc.setTextColor(...({ Critical: PDF_SEV.critical, High: PDF_SEV.high, Moderate: PDF_SEV.medium, Low: PDF_SEV.low })[d.risk] || [60, 60, 60]);
-    doc.text(pdfText(`Risk: ${d.risk}`), 48, 66);
-    doc.setTextColor(60);
-    doc.text(pdfText(`${d.summary.apps} applications, ${d.summary.internet} internet-facing  |  ${d.accepted} accepted risks`), 48, 72);
-    // severity boxes
-    let x = 14;
-    SEV_ORDER.forEach(sv => {
-        doc.setFillColor(...PDF_SEV[sv]); doc.roundedRect(x, 82, 34, 18, 2, 2, 'F');
-        doc.setTextColor(255); doc.setFontSize(15); doc.setFont('helvetica', 'bold'); doc.text(String(d.counts[sv]), x + 17, 91, { align: 'center' });
-        doc.setFontSize(7.5); doc.setFont('helvetica', 'normal'); doc.text(SEV_LABEL[sv].toUpperCase(), x + 17, 97, { align: 'center' });
-        x += 37;
-    });
-    doc.setTextColor(15, 23, 42); doc.setFontSize(12); doc.setFont('helvetica', 'bold'); doc.text('Executive summary', 14, 112);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(40);
-    const summ = doc.splitTextToSize(pdfText(revSummaryText(d)), W - 28);
-    doc.text(summ, 14, 119);
-    let y = 119 + summ.length * 4.6 + 6;
-    doc.setTextColor(15, 23, 42); doc.setFontSize(12); doc.setFont('helvetica', 'bold'); doc.text('Fix first', 14, y);
-    doc.setFont('helvetica', 'normal');
-    doc.autoTable({ startY: y + 3, head: [['#', 'Severity', 'Finding', 'Application', 'Recommendation']],
-        body: d.top.map((f, i) => [i + 1, { content: SEV_LABEL[f.severity], _sev: f.severity }, pdfText(f.title), pdfText(f.app + (f.exposure === 'internet' ? ' (internet)' : '')), pdfText(f.recommendation)]),
-        styles: { fontSize: 8, cellPadding: 1.8, overflow: 'linebreak', valign: 'top' }, headStyles: { fillColor: [15, 23, 42] },
-        columnStyles: { 0: { cellWidth: 7 }, 1: { cellWidth: 18, fontStyle: 'bold' }, 2: { cellWidth: 55 }, 3: { cellWidth: 38 } },
-        didParseCell: h => { const sv = h.section === 'body' && h.cell.raw && h.cell.raw._sev; if (sv) h.cell.styles.textColor = PDF_SEV[sv]; } });
-    const cats = Object.entries(d.by_category || {});
-    if (cats.length) {
-        doc.autoTable({ startY: doc.lastAutoTable.finalY + 6, head: [['Area', 'Critical', 'High', 'Medium', 'Low']],
-            body: cats.map(([c, v]) => [pdfText(c), v.critical, v.high, v.medium, v.low]),
-            styles: { fontSize: 8, cellPadding: 1.6, halign: 'center' }, columnStyles: { 0: { halign: 'left', cellWidth: 60 } }, headStyles: { fillColor: [51, 65, 85] } });
-    }
-    // ---- applications
-    doc.addPage();
-    doc.setTextColor(15, 23, 42); doc.setFontSize(14); doc.setFont('helvetica', 'bold'); doc.text('Applications', 14, 18); doc.setFont('helvetica', 'normal');
-    doc.autoTable({ startY: 22, head: [['Grade', 'Application', 'Type', 'Address', 'Exposure', 'TLS', 'WAF', 'Test', 'C', 'H', 'M', 'L']],
-        body: d.apps.map(a => [{ content: a.grade, _grade: a.grade }, pdfText(a.name), pdfText(KIND_LABEL[a.kind]), pdfText(`${a.vip}:${a.port} ${a.protocol}`), a.exposure === 'internet' ? 'Internet' : 'Internal',
-            a.tls ? pdfText(a.tls.protocols.join(', ') + (a.tls.cert_days !== null ? `; cert ${a.tls.cert_days} d` : '')) : (a.protocol === 'HTTP' ? 'Plain HTTP' : '-'),
-            (a.protocol === 'HTTP' || a.protocol === 'SSL') ? (a.waf ? 'Yes' : 'No') : '-', a.scan ? a.scan.grade : '-',
-            a.counts.critical, a.counts.high, a.counts.medium, a.counts.low]),
-        styles: { fontSize: 7.5, cellPadding: 1.5, overflow: 'linebreak', valign: 'middle' }, headStyles: { fillColor: [15, 23, 42] },
-        columnStyles: { 0: { cellWidth: 12, halign: 'center', fontStyle: 'bold' }, 1: { cellWidth: 36 }, 8: { halign: 'center' }, 9: { halign: 'center' }, 10: { halign: 'center' }, 11: { halign: 'center' } },
-        didParseCell: h => { const g = h.section === 'body' && h.cell.raw && h.cell.raw._grade; if (g) { h.cell.styles.fillColor = PDF_GRADE[g] || [71, 85, 105]; h.cell.styles.textColor = 255; } } });
-    // ---- findings in detail
-    const detail = (title, list) => {
-        if (!list.length) return;
-        doc.addPage();
-        doc.setTextColor(15, 23, 42); doc.setFontSize(14); doc.setFont('helvetica', 'bold'); doc.text(pdfText(title), 14, 18); doc.setFont('helvetica', 'normal');
-        doc.autoTable({ startY: 22, head: [['Severity', 'Finding', 'Impact and recommendation', 'Commands']],
-            body: list.map(f => [{ content: SEV_LABEL[f.severity] + (f.accepted ? '\n(accepted)' : ''), _sev: f.severity },
-                pdfText(`${f.title}\n${f.app} - ${f.category}${f.detail ? '\n' + f.detail : ''}`),
-                pdfText([f.impact, f.recommendation].filter(Boolean).join('\n\n') + (f.accepted ? `\n\nAccepted by ${f.accepted.by}${f.accepted.note ? ': ' + f.accepted.note : ''}` : '')),
-                pdfText((f.fix || []).join('\n'))]),
-            styles: { fontSize: 7.2, cellPadding: 1.6, overflow: 'linebreak', valign: 'top' }, headStyles: { fillColor: [15, 23, 42] },
-            columnStyles: { 0: { cellWidth: 17, fontStyle: 'bold' }, 1: { cellWidth: 52 }, 2: { cellWidth: 55 }, 3: { font: 'courier', fontSize: 6.2 } },
-            didParseCell: h => { const sv = h.section === 'body' && h.cell.raw && h.cell.raw._sev; if (sv) h.cell.styles.textColor = PDF_SEV[sv]; } });
+    const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 16;
+    const T = pdfText, INK = [15, 23, 42], MUTED = [100, 116, 139], ACCENT = [2, 132, 199];
+    const gen = new Date(d.meta.generated).toLocaleString('en-GB', { timeZone: APP_TZ, hour12: false });
+    const plan = remediationPlan(d);
+    let y = 0;
+    const newPage = () => { doc.addPage(); y = 24; };
+    const ensure = need => { if (y + need > H - 18) newPage(); };
+    const h1 = (text, sub) => {
+        ensure(24);
+        doc.setFillColor(...ACCENT); doc.rect(M, y - 4.2, 1.4, 6.2, 'F');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.setTextColor(...INK); doc.text(T(text), M + 4, y + 0.6);
+        doc.setFont('helvetica', 'normal');
+        y += 6;
+        if (sub) { doc.setFontSize(8.5); doc.setTextColor(...MUTED); const l = doc.splitTextToSize(T(sub), W - 2 * M - 4); doc.text(l, M + 4, y); y += l.length * 3.8 + 2; }
+        y += 2;
     };
-    const sevRank = f => SEV_ORDER.indexOf(f.severity) + (f.accepted ? 10 : 0);
-    detail('Findings by application', d.apps.flatMap(a => a.findings).filter(f => f.severity !== 'info').sort((a, b) => sevRank(a) - sevRank(b)));
-    detail('Gateway hardening and management plane', d.platform.findings.slice().sort((a, b) => sevRank(a) - sevRank(b)));
-    // ---- method
-    doc.addPage();
-    doc.setTextColor(15, 23, 42); doc.setFontSize(14); doc.setFont('helvetica', 'bold'); doc.text('How this report is scored', 14, 18);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(40);
-    const method = [
-        'Every load balancing, content switching, Gateway and authentication virtual server with an address is one application. Its configuration is read from the appliance (read-only): TLS versions, cipher suites, certificates, HSTS, the Web App Firewall, bot and rewrite policies that apply to it, its HTTP profile and its back end.',
-        'Each application starts at 100 and loses 40 points per critical, 20 per high, 8 per medium and 3 per low finding (info findings cost nothing). A: 90 and above, B: 75, C: 60, D: 40, F below 40; an open critical finding caps the grade at D.',
-        'Severities depend on exposure: a weakness on an internet-facing application rates higher than the same on an internal one. Exposure is guessed from the address (the Gateway always counts as internet-facing) and can be set per application.',
-        'The Gateway hardening and management plane findings come from the hardening checklist; items marked Done or Not relevant there are not counted.',
-        'The overall score averages the applications and the platform, internet-facing applications and the platform counting twice. Findings accepted as a risk are listed but not counted.',
-        'A TLS test, where one was run, connects to the virtual server like SSL Labs and grades the answer A+ to F; a grade below A- adds a finding.',
-    ];
-    let my = 26;
-    method.forEach(p => { const l = doc.splitTextToSize(pdfText(p), W - 28); doc.text(l, 14, my); my += l.length * 4.4 + 3; });
-    pdfFooter(doc, `Security posture report - ${d.meta.instance || ''} - NetScaler Dashboard - confidential`);
+    const para = (text, size = 9.5, color = [51, 65, 85]) => {
+        doc.setFontSize(size); doc.setTextColor(...color);
+        const l = doc.splitTextToSize(T(text), W - 2 * M);
+        ensure(l.length * size * 0.45 + 2);
+        doc.text(l, M, y); y += l.length * size * 0.45 + 2;
+    };
+    const tableBase = { margin: { left: M, right: M, top: 24, bottom: 18 }, styles: { fontSize: 7.8, cellPadding: 2, overflow: 'linebreak', valign: 'top', textColor: [30, 41, 59], lineColor: [226, 232, 240], lineWidth: 0.1 },
+        headStyles: { fillColor: INK, textColor: 255, fontStyle: 'bold' }, alternateRowStyles: { fillColor: [248, 250, 252] }, theme: 'grid' };
+    const sevCell = sv => ({ content: SEV_LABEL[sv] || sv, _sev: sv });
+    const paintSev = h => { const sv = h.section === 'body' && h.cell.raw && h.cell.raw._sev; if (sv) { h.cell.styles.textColor = PDF_SEV[sv]; h.cell.styles.fontStyle = 'bold'; } };
+
+    // ------------------------------------------------------------ 1. cover and executive summary
+    doc.setFillColor(...INK); doc.rect(0, 0, W, 50, 'F');
+    doc.setFillColor(...ACCENT); doc.rect(0, 50, W, 1.2, 'F');
+    doc.setTextColor(125, 211, 252); doc.setFontSize(8.5); doc.text('SECURITY POSTURE REPORT', M, 15);
+    doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(22); doc.text(T(d.meta.instance || 'NetScaler'), M, 27);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(203, 213, 225);
+    doc.text(T(`${d.meta.vendor || 'NetScaler'} ${d.meta.version || ''}  |  node ${d.meta.node_ip || ''}  |  ${gen}`), M, 35);
+    doc.setFontSize(8); doc.setTextColor(148, 163, 184); doc.text('CONFIDENTIAL - for the security and infrastructure teams', M, 42);
+
+    y = 62;
+    pdfGrade(doc, d.grade, M, y, 30);
+    doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(26); doc.text(`${d.score}`, M + 36, y + 13);
+    const sw = doc.getTextWidth(`${d.score}`);
+    doc.setFontSize(11); doc.setTextColor(...MUTED); doc.text('/ 100', M + 36 + sw + 2, y + 13);
+    doc.setFont('helvetica', 'normal');
+    const riskColor = ({ Critical: PDF_SEV.critical, High: PDF_SEV.high, Moderate: PDF_SEV.medium, Low: PDF_SEV.low })[d.risk] || MUTED;
+    doc.setFillColor(...riskColor); doc.roundedRect(M + 36, y + 17, 34, 7, 1.5, 1.5, 'F');
+    doc.setTextColor(255); doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.text(T(`RISK: ${d.risk.toUpperCase()}`), M + 53, y + 21.8, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    // KPI tiles
+    const kpis = [['Critical', d.counts.critical, PDF_SEV.critical], ['High', d.counts.high, PDF_SEV.high], ['Medium', d.counts.medium, PDF_SEV.medium],
+                  ['Low', d.counts.low, PDF_SEV.low], ['Applications', d.summary.apps, INK], ['Internet-facing', d.summary.internet, ACCENT]];
+    const kx0 = M + 80, kw = (W - M - kx0 - 2 * 2.5) / 3;
+    kpis.forEach(([lbl, n, col], i) => {
+        const x = kx0 + (i % 3) * (kw + 2.5), yy = y + Math.floor(i / 3) * 15.5;
+        doc.setDrawColor(226, 232, 240); doc.setFillColor(248, 250, 252); doc.roundedRect(x, yy, kw, 13.5, 1.5, 1.5, 'FD');
+        doc.setFillColor(...col); doc.rect(x, yy, 1.2, 13.5, 'F');
+        doc.setTextColor(...(n ? col : MUTED)); doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(String(n), x + 4, yy + 7.5);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(...MUTED); doc.text(lbl.toUpperCase(), x + 4, yy + 11.5);
+    });
+    y += 40;
+    h1('Executive summary');
+    para(revSummaryText(d));
+    y += 2;
+    h1('Key messages');
+    const msgs = [];
+    const nowN = plan.now.length, nextN = plan.next.length;
+    if (nowN) msgs.push(`${nowN} action${nowN === 1 ? '' : 's'} should be taken within a week: ${plan.now.slice(0, 3).map(a => a.title).join('; ')}.`);
+    else msgs.push('Nothing needs action within a week: no critical finding, and no high one on an internet-facing application.');
+    if (nextN) msgs.push(`${nextN} more within 30 days, led by: ${plan.next.slice(0, 2).map(a => a.title).join('; ')}.`);
+    const web = d.apps.filter(a => a.protocol === 'HTTP' || a.protocol === 'SSL' || a.kind === 'gateway').length;
+    if (web) msgs.push(`Web App Firewall coverage: ${d.summary.waf} of ${web} web applications (${Math.round(d.summary.waf * 100 / web)}%).`);
+    const exp = d.apps.filter(a => a.tls && a.tls.cert_days !== null && a.tls.cert_days < 60);
+    if (exp.length) msgs.push(`${exp.length} application${exp.length === 1 ? ' has a certificate' : 's have certificates'} expired or expiring within 60 days: ${exp.slice(0, 4).map(a => a.name).join(', ')}${exp.length > 4 ? ' ...' : ''}.`);
+    if (d.meta.checklist) msgs.push(`Gateway and management hardening: ${d.meta.checklist.done} of ${d.meta.checklist.of} checklist items in place (${Math.round(d.meta.checklist.done * 100 / Math.max(1, d.meta.checklist.of))}%).`);
+    if (d.accepted) msgs.push(`${d.accepted} finding${d.accepted === 1 ? ' is' : 's are'} formally accepted as risk and not counted in the score (listed at the end).`);
+    doc.setFontSize(9.5); doc.setTextColor(51, 65, 85);
+    msgs.forEach(m => {
+        const l = doc.splitTextToSize(T(m), W - 2 * M - 6);
+        ensure(l.length * 4.4 + 2);
+        doc.setFillColor(...ACCENT); doc.circle(M + 1.3, y - 1.1, 0.9, 'F');
+        doc.text(l, M + 5, y); y += l.length * 4.4 + 2;
+    });
+
+    // ------------------------------------------------------------ 2. charts
+    newPage();
+    h1('Posture at a glance', 'Open findings only - accepted risks and information items are left out.');
+    const cw = (W - 2 * M - 6) / 2, ch = cw * 0.72;
+    const sevVals = SEV_ORDER.slice(0, 4).map(s => d.counts[s]);
+    const total = sevVals.reduce((a, b) => a + b, 0);
+    const centre = { id: 'centre', afterDraw: c => { const x = c.ctx, a = c.chartArea; x.save(); x.textAlign = 'center'; x.fillStyle = '#0f172a';
+        x.font = 'bold 34px Helvetica'; x.fillText(String(total), (a.left + a.right) / 2, (a.top + a.bottom) / 2 + 6);
+        x.font = '12px Helvetica'; x.fillStyle = '#64748b'; x.fillText('open findings', (a.left + a.right) / 2, (a.top + a.bottom) / 2 + 24); x.restore(); } };
+    const rgb = c => `rgb(${c.join(',')})`;
+    const charts = [];
+    charts.push(['Findings by severity', pdfChart({ type: 'doughnut', plugins: [centre],
+        data: { labels: SEV_ORDER.slice(0, 4).map(s => `${SEV_LABEL[s]} (${d.counts[s]})`), datasets: [{ data: total ? sevVals : [1], backgroundColor: total ? SEV_ORDER.slice(0, 4).map(s => rgb(PDF_SEV[s])) : ['#e2e8f0'], borderColor: '#fff', borderWidth: 2 }] },
+        options: { cutout: '62%', plugins: { legend: { position: 'right', labels: { color: '#334155', boxWidth: 10 } }, tooltip: { enabled: false } } } }, 480, 340)]);
+    const cats = Object.entries(d.by_category || {});
+    charts.push(['Findings by area', pdfChart({ type: 'bar',
+        data: { labels: cats.map(([c]) => c), datasets: SEV_ORDER.slice(0, 4).map(s => ({ label: SEV_LABEL[s], data: cats.map(([, v]) => v[s] || 0), backgroundColor: rgb(PDF_SEV[s]), stack: 'a', borderRadius: 2 })) },
+        options: { indexAxis: 'y', scales: { x: { stacked: true, beginAtZero: true, ticks: { precision: 0, color: '#475569' }, grid: { color: '#e2e8f0' } }, y: { stacked: true, ticks: { color: '#334155' }, grid: { display: false } } },
+                   plugins: { legend: { position: 'bottom', labels: { color: '#334155', boxWidth: 10 } } } } }, 480, 340)]);
+    const gcol = { A: '#059669', B: '#d97706', C: '#ea580c', D: '#dc2626', F: '#991b1b' };
+    charts.push(['Applications by grade', pdfChart({ type: 'bar',
+        data: { labels: 'ABCDF'.split(''), datasets: [{ data: 'ABCDF'.split('').map(g => d.summary.graded[g] || 0), backgroundColor: 'ABCDF'.split('').map(g => gcol[g]), borderRadius: 4 }] },
+        options: { plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0, color: '#475569' }, grid: { color: '#e2e8f0' } }, x: { ticks: { color: '#334155', font: { size: 14, weight: 'bold' } }, grid: { display: false } } } } }, 480, 340)]);
+    const worst = d.apps.slice().sort((a, b) => a.score - b.score).slice(0, 8);
+    charts.push(['Weakest applications (score out of 100)', pdfChart({ type: 'bar',
+        data: { labels: worst.map(a => (a.name.length > 22 ? a.name.slice(0, 21) + '...' : a.name) + (a.exposure === 'internet' ? ' *' : '')),
+                datasets: [{ data: worst.map(a => a.score), backgroundColor: worst.map(a => gcol[a.grade] || '#475569'), borderRadius: 3 }] },
+        plugins: [{ id: 'vals', afterDatasetsDraw: c => { const x = c.ctx, m = c.getDatasetMeta(0); x.save(); x.font = 'bold 11px Helvetica'; x.fillStyle = '#0f172a'; x.textBaseline = 'middle';
+            m.data.forEach((b, i) => x.fillText(String(worst[i].score), b.x + 4, b.y)); x.restore(); } }],
+        options: { indexAxis: 'y', layout: { padding: { right: 26 } }, plugins: { legend: { display: false } }, scales: { x: { min: 0, max: 100, ticks: { color: '#475569', stepSize: 20 }, grid: { color: '#e2e8f0' } }, y: { ticks: { color: '#334155' }, grid: { display: false } } } } }, 480, 340)]);
+    charts.forEach(([title, img], i) => {
+        const x = M + (i % 2) * (cw + 6), yy = y + Math.floor(i / 2) * (ch + 14);
+        doc.setDrawColor(226, 232, 240); doc.roundedRect(x, yy, cw, ch + 9, 2, 2, 'S');
+        doc.setFontSize(9); doc.setFont('helvetica', 'bold'); doc.setTextColor(...INK); doc.text(T(title), x + 3, yy + 5.5); doc.setFont('helvetica', 'normal');
+        doc.addImage(img, 'PNG', x + 2, yy + 7.5, cw - 4, (cw - 4) * 340 / 480);
+    });
+    y += 2 * (ch + 14) + 2;
+    doc.setFontSize(7.5); doc.setTextColor(...MUTED); doc.text('* internet-facing', M, y);
+
+    // ------------------------------------------------------------ 3. remediation plan
+    newPage();
+    h1('Remediation plan', 'The same fix on several applications is one action. Commands are an example for the first application named; the dashboard has them for each one.');
+    PLAN_BUCKETS.forEach(b => {
+        const list = plan[b.key];
+        ensure(22);
+        doc.setFillColor(...b.color); doc.roundedRect(M, y - 4, W - 2 * M, 8, 1.5, 1.5, 'F');
+        doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(T(b.title), M + 3, y + 1.4);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.text(T(`${list.length} action${list.length === 1 ? '' : 's'}`), W - M - 3, y + 1.4, { align: 'right' });
+        y += 6;
+        doc.setFontSize(8); doc.setTextColor(...MUTED); doc.text(T(b.note), M, y + 1); y += 4;
+        if (!list.length) { doc.setTextColor(5, 150, 105); doc.setFontSize(9); doc.text('Nothing in this window.', M, y + 3); y += 9; return; }
+        doc.autoTable(Object.assign({}, tableBase, { startY: y,
+            head: [['#', 'Action', 'Affects', 'Why it matters', 'How to fix']],
+            body: list.map((a, i) => [i + 1, { content: T(a.title), _sev: a.severity }, T(a.apps.slice(0, 6).join(', ') + (a.apps.length > 6 ? ` and ${a.apps.length - 6} more` : '')),
+                T(a.why), T(a.how + (a.fix.length ? '\n\n' + a.fix.slice(0, 6).join('\n') + (a.fix.length > 6 ? `\n... (${a.fix.length - 6} more lines - see the application's section)` : '') : ''))]),
+            columnStyles: { 0: { cellWidth: 7, halign: 'center' }, 1: { cellWidth: 38, fontStyle: 'bold' }, 2: { cellWidth: 32 }, 3: { cellWidth: 42 } },
+            didParseCell: h => { paintSev(h); if (h.section === 'body' && h.column.index === 4) h.cell.styles.fontSize = 7; },
+        }));
+        y = doc.lastAutoTable.finalY + 9;
+    });
+
+    // ------------------------------------------------------------ 4. applications
+    newPage();
+    h1('Applications', 'Every load balancing, content switching, Gateway and authentication virtual server with an address, weakest first.');
+    doc.autoTable(Object.assign({}, tableBase, { startY: y,
+        head: [['Grade', 'Application', 'Type', 'Address', 'Exposure', 'TLS', 'WAF', 'Crit', 'High', 'Med', 'Low']],
+        body: d.apps.map(a => [{ content: a.grade, _grade: a.grade }, T(a.name), T(KIND_LABEL[a.kind]), T(`${a.vip}:${a.port}\n${a.protocol || ''}`),
+            a.exposure === 'internet' ? 'Internet' : 'Internal',
+            a.tls ? T(a.tls.protocols.map(p => p.replace('TLS ', '')).join(' / ') + (a.tls.cert_days !== null ? `\ncert ${a.tls.cert_days < 0 ? 'expired' : a.tls.cert_days + ' d'}` : '')) : (a.protocol === 'HTTP' ? 'Plain HTTP' : a.protocol === 'SSL_BRIDGE' ? 'Pass-through' : '-'),
+            (a.protocol === 'HTTP' || a.protocol === 'SSL') ? (a.waf ? 'Yes' : 'No') : '-',
+            a.counts.critical || '', a.counts.high || '', a.counts.medium || '', a.counts.low || '']),
+        columnStyles: { 0: { cellWidth: 12, halign: 'center', fontStyle: 'bold', fontSize: 10 }, 1: { cellWidth: 38, fontStyle: 'bold' }, 7: { halign: 'center' }, 8: { halign: 'center' }, 9: { halign: 'center' }, 10: { halign: 'center' } },
+        didParseCell: h => {
+            const g = h.section === 'body' && h.cell.raw && h.cell.raw._grade;
+            if (g) { h.cell.styles.fillColor = PDF_GRADE[g] || [71, 85, 105]; h.cell.styles.textColor = 255; }
+            if (h.section === 'body' && h.column.index >= 7 && h.cell.raw) { h.cell.styles.textColor = PDF_SEV[SEV_ORDER[h.column.index - 7]]; h.cell.styles.fontStyle = 'bold'; }
+        },
+    }));
+    y = doc.lastAutoTable.finalY + 8;
+
+    // ------------------------------------------------------------ 5. findings per application
+    const appsWith = d.apps.filter(a => a.findings.some(f => f.severity !== 'info' && !f.accepted));
+    if (appsWith.length) {
+        newPage();
+        h1('Findings and fixes by application', 'Each finding with what it means for the business, what to do, and the NetScaler commands.');
+        appsWith.forEach(a => {
+            ensure(30);
+            doc.setFillColor(241, 245, 249); doc.roundedRect(M, y - 4.5, W - 2 * M, 9, 1.5, 1.5, 'F');
+            pdfGrade(doc, a.grade, M + 1.5, y - 3.5, 7);
+            doc.setTextColor(...INK); doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text(T(a.name), M + 11, y + 1.2);
+            doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(...MUTED);
+            doc.text(T(`${KIND_LABEL[a.kind]}  |  ${a.vip}:${a.port} ${a.protocol || ''}  |  ${a.exposure === 'internet' ? 'internet-facing' : 'internal'}  |  score ${a.score}`), W - M - 2, y + 1.2, { align: 'right' });
+            y += 7;
+            const list = a.findings.filter(f => f.severity !== 'info' && !f.accepted);
+            doc.autoTable(Object.assign({}, tableBase, { startY: y,
+                head: [['Severity', 'Finding', 'Why it matters', 'What to do', 'Commands']],
+                body: list.map(f => [sevCell(f.severity), T(f.title + (f.detail ? '\n' + f.detail : '')), T(f.impact || '-'), T(f.recommendation || '-'), T((f.fix || []).join('\n'))]),
+                columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 44 }, 2: { cellWidth: 36 }, 3: { cellWidth: 36 }, 4: { font: 'courier', fontSize: 6.2 } },
+                didParseCell: paintSev,
+            }));
+            y = doc.lastAutoTable.finalY + 8;
+        });
+    }
+
+    // ------------------------------------------------------------ 6. platform
+    const plat = d.platform.findings.filter(f => !f.accepted);
+    if (plat.length) {
+        newPage();
+        h1('Gateway hardening and management plane', `From the hardening checklist${d.meta.checklist ? `: ${d.meta.checklist.done} of ${d.meta.checklist.of} items in place` : ''}. Score ${d.platform.score}/100.`);
+        doc.autoTable(Object.assign({}, tableBase, { startY: y,
+            head: [['Severity', 'Item', 'Area', 'Why it matters', 'Commands']],
+            body: plat.map(f => [sevCell(f.severity), T(f.title + (f.detail ? '\n' + f.detail : '')), T(f.category), T(f.impact || '-'), T((f.fix || []).join('\n'))]),
+            columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 50 }, 2: { cellWidth: 24 }, 3: { cellWidth: 40 }, 4: { font: 'courier', fontSize: 6.2 } },
+            didParseCell: paintSev,
+        }));
+        y = doc.lastAutoTable.finalY + 8;
+    }
+
+    // ------------------------------------------------------------ 7. accepted risks
+    const acc = revRows(d).filter(f => f.accepted);
+    if (acc.length) {
+        ensure(40);
+        h1('Accepted risks', 'Findings an administrator accepted, with the reason given. They are not counted in the score.');
+        doc.autoTable(Object.assign({}, tableBase, { startY: y,
+            head: [['Severity', 'Finding', 'Application', 'Accepted by', 'Reason']],
+            body: acc.map(f => [sevCell(f.severity), T(f.title), T(f.app), T(`${f.accepted.by || '?'}${f.accepted.at ? '\n' + formatILTime(f.accepted.at) : ''}`), T(f.accepted.note || '-')]),
+            columnStyles: { 0: { cellWidth: 16 }, 1: { cellWidth: 52 }, 2: { cellWidth: 34 }, 3: { cellWidth: 32 } }, didParseCell: paintSev,
+        }));
+        y = doc.lastAutoTable.finalY + 8;
+    }
+
+    // ------------------------------------------------------------ 8. method
+    ensure(70);
+    h1('How this report is made');
+    [
+        'Each virtual server with an address is one application. Its configuration is read from the appliance, read-only: TLS versions, the cipher suites of the virtual server or its SSL profile, certificates, HSTS, the Web App Firewall, bot and rewrite policies that apply to it, its HTTP profile and its back end.',
+        'An application starts at 100 and loses 40, 20, 8 and 3 points per critical, high, medium and low finding. A is 90 and above, B 75, C 60, D 40, F below; an open critical finding caps the grade at D. Severities follow exposure: the same weakness rates higher on an internet-facing application.',
+        'The overall score averages the applications and the platform; internet-facing applications and the platform count twice. Where a TLS test was run, a grade below A- adds a finding.',
+        'Remediation windows: critical findings and high ones on internet-facing applications within 7 days; other high findings and internet-facing medium ones within 30 days; the rest within 90 days.',
+    ].forEach(p => { para(p, 8.8); y += 1; });
+
+    // ------------------------------------------------------------ header and footer on every page
+    const n = doc.internal.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+        doc.setPage(i);
+        if (i > 1) {
+            doc.setFontSize(7.5); doc.setTextColor(...MUTED);
+            doc.text(T(`Security posture report - ${d.meta.instance || ''}`), M, 12);
+            doc.text(T(gen), W - M, 12, { align: 'right' });
+            doc.setDrawColor(226, 232, 240); doc.line(M, 14, W - M, 14);
+        }
+        doc.setDrawColor(226, 232, 240); doc.line(M, H - 12, W - M, H - 12);
+        doc.setFontSize(7); doc.setTextColor(...MUTED);
+        doc.text('Confidential - NetScaler Dashboard', M, H - 7.5);
+        doc.text(`Page ${i} of ${n}`, W - M, H - 7.5, { align: 'right' });
+    }
     doc.save(name + '.pdf');
 }
 
@@ -3372,8 +3862,8 @@ function secRow(c, i) {
         </div>
         <div class="flex items-center gap-2 shrink-0 ml-auto" onclick="event.stopPropagation()" onkeydown="event.stopPropagation()">
           <span class="badge ${st.badge}" title="Detected on the appliance">${st.label}</span>
-          <button class="mark-btn ${mark === 'done' ? 'on-done' : ''}" aria-pressed="${mark === 'done'}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">Done</button>
-          <button class="mark-btn ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" aria-pressed="${mark === 'irrelevant'}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">Not relevant</button>
+          <button class="mark-btn need-write ${mark === 'done' ? 'on-done' : ''}" aria-pressed="${mark === 'done'}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">Done</button>
+          <button class="mark-btn need-write ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" aria-pressed="${mark === 'irrelevant'}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">Not relevant</button>
         </div>
       </div>`;
 }
@@ -3517,8 +4007,8 @@ function openCheck(i) {
             </div>`).join('')}</div>
         </div>
         <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-700">
-          <button class="mark-btn ${mark === 'done' ? 'on-done' : ''}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">${mark === 'done' ? 'Marked done - undo' : 'Mark as done'}</button>
-          <button class="mark-btn ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">${mark === 'irrelevant' ? 'Marked not relevant - undo' : 'Not relevant here'}</button>
+          <button class="mark-btn need-write ${mark === 'done' ? 'on-done' : ''}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">${mark === 'done' ? 'Marked done - undo' : 'Mark as done'}</button>
+          <button class="mark-btn need-write ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">${mark === 'irrelevant' ? 'Marked not relevant - undo' : 'Not relevant here'}</button>
         </div>`;
     $('secModal').classList.remove('hidden');
 }

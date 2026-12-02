@@ -6,6 +6,37 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.29.0
+**Permission levels and accounts; DNS from the dashboard; a cleaner CISO report**
+- **Permission levels**: *Read only* (every tab and export, changes nothing),
+  *Write* (also unlocks AAA users, marks checklist items, accepts risks and sets
+  exposure in the review, runs TLS tests) and *Owner* (also every setting, and
+  the accounts). Enforced on the server for every request; the page hides what a
+  level cannot do, and the header shows who is signed in at which level.
+- **Settings -> Users & permissions**: local users (own password, can change it
+  themselves), local groups, AD / LDAP users and AD / LDAP groups (a DN - nested
+  membership on AD - or a group name), each with a level; a user gets the highest
+  of their own and their groups'. Directory users with no entry get a default
+  level (or *No access*). The built-in admin is always an owner. A dashboard that
+  already used LDAP keeps its directory users' full access until a default is
+  chosen. Kept in `access.json` and copied to an external database.
+- **Settings -> Network & DNS**: the appliance's DNS servers (up to three, IPv4
+  or IPv6), applied by a host agent (`ns-dns`) as a systemd-networkd drop-in over
+  DHCP's and the console's; the dashboard restarts to use them. Clearing them
+  gives DHCP's or the console's servers back.
+- **TLS test - external address**: save the address clients reach a virtual
+  server at, with its host name (like a DNS A record). *Connect to: the external
+  address* tests it there with the host name as SNI, without asking DNS.
+- **Fixed: LDAP Encryption "None" switched to StartTLS on Test Connection.** The
+  test now only says that StartTLS works, with a button to use it.
+- **CISO report (PDF) redone**: a cover with the grade, risk and severity tiles,
+  an executive summary and key messages; *Posture at a glance* with four charts
+  (findings by severity and by area, applications by grade, the weakest
+  applications); a **remediation plan** - the same fix on several applications is
+  one action, in windows of 7, 30 and 90 days, each with why it matters, what to
+  do and the commands; the applications; findings and fixes per application; the
+  Gateway and management plane; accepted risks; how the score is made.
+
 ## 1.28.0
 **TLS test: the Gateway live, load balancing from the configuration**
 - **Fixed: the Gateway test said "the address answers but no TLS handshake

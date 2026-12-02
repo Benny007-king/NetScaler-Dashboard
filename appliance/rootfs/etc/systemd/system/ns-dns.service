@@ -1,0 +1,8 @@
+[Unit]
+Description=Apply the DNS servers set in the NetScaler Dashboard
+After=systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ns-appliance/bin/ns-dns
+TimeoutStartSec=120

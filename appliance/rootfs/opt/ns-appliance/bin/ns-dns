@@ -1,0 +1,111 @@
+#!/bin/bash
+# Applies the DNS servers set in the dashboard (Settings -> Network & DNS).
+#
+# Started by ns-dns.path when the dashboard drops a `request` file into
+# $DATA/network. Like ns-upgrade it trusts nothing the container wrote: it steps
+# into the real directory, reads only a regular file, accepts nothing but IP
+# addresses, and writes its status by rename (a planted link is replaced, never
+# followed).
+#
+# The servers go into a systemd-networkd drop-in for both the DHCP and the static
+# network file, so they win over DHCP's and over the console's. An empty list
+# removes the drop-ins: DHCP's or the console's servers apply again. The
+# dashboard is restarted afterwards so its container picks the servers up.
+#
+#   NS_ROOT   prefix for /etc paths (tests)      NS_NO_APPLY=1   skip networkctl/systemctl (tests)
+set -uo pipefail
+
+DATA=${NS_DATA:-/var/lib/ns-dashboard/data}
+NET=$DATA/network
+ROOT=${NS_ROOT:-}
+NETD=$ROOT/etc/systemd/network
+STAGE=${NS_STAGE:-/var/lib/ns-dashboard/dns-stage}
+DROPIN=50-ns-dashboard-dns.conf
+IN_NET=0
+
+log() { echo "ns-dns: $*"; }
+
+valid_v4() {
+  local oct='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  [[ "$1" =~ ^$oct\.$oct\.$oct\.$oct$ ]] || return 1
+  case "$1" in 0.*|127.*|2[2-5][0-9].*) return 1 ;; esac
+}
+valid_v6() { [[ "$1" =~ ^[0-9A-Fa-f:]{2,39}$ ]] && [[ "$1" == *:* ]] && [[ "$1" != "::" ]] && [[ "$1" != "::1" ]]; }
+
+status() {   # status <state> <message> [servers...]
+  local st=$1 msg=$2; shift 2
+  log "[$st] $msg"
+  [ "$IN_NET" = 1 ] || return 0
+  local tmp
+  mkdir -p "$STAGE" && chmod 700 "$STAGE" && tmp=$(mktemp "$STAGE/status.XXXXXX") || return 0
+  if jq -n --arg s "$st" --arg m "$msg" --arg u "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --args '{state:$s, message:$m, servers:$ARGS.positional, updated:$u}' "$@" > "$tmp" && chmod 644 "$tmp"; then
+    if [ -d status.json ] && [ ! -L status.json ]; then rm -rf -- status.json; fi
+    mv -fT -- "$tmp" status.json 2>/dev/null || rm -f -- "$tmp"
+  else
+    rm -f -- "$tmp"
+  fi
+}
+
+main() {
+  exec 9>"${NS_LOCK:-/run/ns-dns.lock}"
+  flock -n 9 || { log "already running"; exit 0; }
+  [ -d "$NET" ] && [ ! -L "$NET" ] && cd "$NET" 2>/dev/null && [ "$(pwd -P)" = "$NET" ] && IN_NET=1
+  [ "$IN_NET" = 1 ] || { log "$NET is missing or is not a real directory - nothing done"; exit 1; }
+  [ -e request ] || [ -L request ] || exit 0
+  rm -rf -- request
+
+  if [ ! -f dns.json ] || [ -L dns.json ]; then status failed "No DNS request was found."; exit 1; fi
+  if [ "$(stat -c %s dns.json 2>/dev/null || echo 99999)" -gt 4096 ]; then status failed "The DNS request is too large."; exit 1; fi
+  local raw servers=() s
+  raw=$(head -c 4096 dns.json | jq -r '.servers | if type == "array" then .[] else empty end | select(type == "string")' 2>/dev/null) \
+    || { status failed "The DNS request could not be read."; exit 1; }
+  for s in $raw; do
+    if valid_v4 "$s" || valid_v6 "$s"; then
+      [[ " ${servers[*]} " == *" $s "* ]] || servers+=("$s")
+    else
+      status failed "'${s:0:60}' is not a usable DNS server address - nothing changed."; exit 1
+    fi
+  done
+  [ "${#servers[@]}" -le 3 ] || { status failed "At most three DNS servers - nothing changed."; exit 1; }
+
+  local d f
+  for f in 20-ns-dhcp.network 10-ns-static.network; do
+    d="$NETD/$f.d"
+    if [ "${#servers[@]}" -eq 0 ]; then
+      rm -f "$d/$DROPIN"
+      rmdir "$d" 2>/dev/null || true
+    else
+      mkdir -p "$d"
+      {
+        echo "# Written by ns-dns from the dashboard's Settings -> Network & DNS."
+        echo "[Network]"
+        echo "DNS="                                   # an empty value clears DNS= lines from the main file
+        for s in "${servers[@]}"; do echo "DNS=$s"; done
+        echo
+        echo "[DHCPv4]"
+        echo "UseDNS=no"
+        echo
+        echo "[IPv6AcceptRA]"
+        echo "UseDNS=no"
+      } > "$d/$DROPIN.tmp" && chmod 0644 "$d/$DROPIN.tmp" && mv -f "$d/$DROPIN.tmp" "$d/$DROPIN"
+    fi
+  done
+
+  if [ "${NS_NO_APPLY:-0}" != 1 ]; then
+    networkctl reload >/dev/null 2>&1 || true
+    local ifc
+    ifc=$(ip -o link show 2>/dev/null | awk -F': ' '$2 ~ /^(en|eth)/ {print $2; exit}')
+    [ -n "$ifc" ] && networkctl reconfigure "$ifc" >/dev/null 2>&1 || true
+    sleep 2
+  fi
+  if [ "${#servers[@]}" -eq 0 ]; then
+    status applied "DNS servers from DHCP or the console apply again. The dashboard restarts to use them."
+  else
+    status applied "DNS servers set: ${servers[*]}. The dashboard restarts to use them." "${servers[@]}"
+  fi
+  # The container keeps the resolver settings it started with.
+  [ "${NS_NO_APPLY:-0}" = 1 ] || systemctl restart --no-block ns-dashboard.service || true
+}
+
+main "$@"
