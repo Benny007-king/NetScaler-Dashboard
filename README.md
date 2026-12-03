@@ -37,7 +37,8 @@ Both are attached to every [GitHub Release](https://github.com/Benny007-king/Net
 - **Honest health colours**: service/application states render `UP` green, `DOWN` red, and `OUT OF SERVICE` / `PARTIAL-UP` / `DISABLED` / `UNKNOWN` amber.
 - **HTTPS on 443** with a cert signed by a **local CA** generated on first boot. Install the CA for warning-free HTTPS, upload your own PEM cert/key, or generate a CSR for your corporate CA — all from **Settings → TLS Certificate**.
 - **Authentication**: local admin account and/or **LDAP/Active Directory** (`AUTH_BACKENDS=local,ldap`) over plain LDAP, **StartTLS** or **LDAPS** (with optional certificate verification), with optional allowed-group enforcement.
-- **Permission levels**: *Read only*, *Write* and *Owner*, given to local users and groups and to AD / LDAP users and groups in **Settings → Users & permissions**. See [Users and permissions](#users-and-permissions).
+- **Roles by team**: *Helpdesk*, *System team*, *Security team* and *CISO*, each with its own tabs, given to local users and groups and to AD / LDAP users and groups in **Settings → Users & permissions**. See [Users and permissions](#users-and-permissions).
+- **Troubleshoot a user** for the helpdesk: account, lockout, sign-in, device check (what EPA found missing), Gateway session, desktop, logon time and where the network is slow - with **Citrix Director** data. See [Troubleshoot a user](#troubleshoot-a-user-helpdesk).
 - **Applications / Services**: one search box over both tables (name, IP, port, type, state) and a state filter; shows Next-Gen Applications when a node has them, and falls back to classic **LB vServers** otherwise; **Services and Service Groups** are listed with their real runtime state (`UP` / `DOWN` / `OUT OF SERVICE` / `PARTIAL-UP`) and bound-member counts.
 - **Tabs follow the live primary**: Applications, Failover, Sessions, Security, Certificates and Unlock User open on the node currently holding the PRIMARY role, so they track a failover automatically.
 - **Failover details**: click a failover event to open it. It shows which address became what (`192.0.2.11 Secondary → Primary`, `192.0.2.10 Primary → Unknown`), **why** - an administrator's `force ha failover` / `set ha node -hastatus` / `reboot` with the user, address and GUI/CLI/API (from the appliance's CMD_EXECUTED lines), a forced change, a health failure (partial failure with the interface, complete failure, SSL card, route monitor, restart), **heartbeats lost** (the node stopped answering, or the link between the nodes failed while both still answer), both nodes primary - and both nodes **before and after**: role, health, HA status, how the peer saw it, whether the dashboard could reach it, heartbeats received, sync, interfaces, time in the role, the HA settings and the appliance's log lines around it. Both nodes are read every `HA_POLL_SECS` (15 s) in the background, so a failover is recorded with the state it happened in even when nobody has the dashboard open. See [Failover tab](#failover-tab).
@@ -61,14 +62,17 @@ netscaler-dashboard/
 ├── db.py                      # History + settings store: built-in SQLite or an external database
 ├── security.py                # Security tab: checklist detection, log-line parsing, syslog receiver
 ├── security_catalog.py        # The checklist entries: explanation, commands, how each is detected
-├── access.py                  # Permission levels (read / write / owner) and the accounts that get them
+├── access.py                  # Roles (helpdesk / system / security / CISO), their tabs, and the accounts that get them
+├── director.py                # Citrix Director: the Monitor Service OData API (on premises or Citrix Cloud)
+├── troubleshoot.py            # The helpdesk's user card: the checks, the network split, what to tell the user
+├── epa.py                     # EPA checks configured on the appliance and EPA failure log lines, in plain words
 ├── posture/                   # TLS test and security review
 │   ├── tls_scan.py            #   SSL Labs style test of one address (vendor-neutral)
 │   ├── review.py              #   rules, scoring and the report over applications (vendor-neutral)
 │   └── netscaler.py           #   NITRO -> applications, and the CLI that fixes a finding
 ├── tests/test_tls_scan.py     # The TLS test against local TLS servers
 ├── tests/test_posture.py      # The security review and the TLS test API against tests/fake_netscaler.py
-├── tests/test_access.py       # Permission levels, local and directory accounts, DNS setting, external address
+├── tests/test_access.py       # Roles, accounts, DNS setting, external address, Director and the helpdesk card
 ├── tests/test_security.py     # Checklist, log lines, syslog, sessions - against tests/fake_netscaler.py
 ├── tests/test_platform.py     # License & Capacity, SDX - against the same stand-ins
 ├── tests/test_storage.py      # Storage tests, run against real database servers
@@ -177,20 +181,42 @@ Copy `.env.example` → `.env`. Notable keys: `APP_PORT` (default `443`), `APP_S
 
 ### Users and permissions
 
-| Level | May |
-|---|---|
-| **Read only** | see every tab, history and chart, export to Excel / PDF |
-| **Write** | also unlock AAA users, mark checklist items, accept risks / set exposure / publish servers in the security review, run TLS tests, save external addresses |
-| **Owner** | also every setting - instances, LDAP, database, certificates, DNS, upgrades - and the accounts |
+Four roles; each opens its own tabs, and everyone can switch between the instances:
 
-**Settings → Users & permissions** lists the accounts:
+| Role | Sees | May also |
+|---|---|---|
+| **Helpdesk** | Sessions (with *Troubleshoot a user*), Unlock User | unlock users |
+| **System team** | All Instances, Overview, Applications, Failover, Certificates, Security → hardening policies / settings / management & platform | mark checklist items; **Settings** |
+| **Security team** | Sessions, the whole Security tab (checklist, activity, TLS test, security review) | mark checklist items, accept risks, run TLS tests |
+| **CISO** | Security → Security review (and its CISO report) | accept risks, set exposure |
 
-- **Local users** sign in with *Local* on the login page, with a password set by an owner (at least 8 characters); they change it themselves from the link under their name. **Local groups** give their members a level.
+**Settings → Users & permissions** (System team and the built-in admin) lists the accounts:
+
+- **Local users** sign in with *Local account* on the login page, with a password set there (at least 8 characters); they change it themselves from the link under their name. **Local groups** give their members roles.
 - **AD / LDAP users** (the name typed at sign-in - the LDAP *User Attribute*) and **AD / LDAP groups** (a full DN names exactly that group, nested membership included on Active Directory; a bare name matches any group of that name).
-- A user's level is the highest of their own entry and their groups'. **Directory users without an entry** get the default level chosen there, if they pass the LDAP *Allowed Group DN*; *No access* lets in only the users and groups listed. A user or group with an entry may sign in even outside the allowed group.
-- The built-in `admin` is always an owner (it cannot be locked out). A dashboard upgraded from 1.28 or earlier that already used LDAP keeps its directory users' full access (default *Owner*) until an owner chooses otherwise; a new one starts at *Read only*.
-- Levels are checked on the server on every request; the page hides what a level cannot do. A local account's change takes effect at once (a removed account is signed out); a directory user's level is found at sign-in.
+- A user's roles are their own and their groups' together. **Directory users without an entry** get the default roles chosen there, if they pass the LDAP *Allowed Group DN*; none ticked lets in only the users and groups listed.
+- The built-in `admin` sees and does everything (it cannot be locked out). Levels from 1.29.0 carry over: owner → every role, write → Helpdesk + Security team + CISO, read → CISO.
+- Every API call is checked on the server against the roles (an API not in the table needs the System team); the page shows only the user's tabs. A local account's change takes effect at once (a removed account is signed out); a directory user's roles are found at sign-in.
 - Kept in `access.json` (password hashes only) and copied to an external database.
+
+### Troubleshoot a user (helpdesk)
+
+On the **Sessions** tab, type a user name. The card answers, each as ok / warning / problem with what to tell the user:
+
+| Check | From |
+|---|---|
+| Account - locked, disabled, password expired or expiring | Active Directory, with the dashboard's LDAP settings |
+| Gateway lockout (with an *Unlock* button) and the last sign-in, with why it failed | the NetScaler (AAA users, the Gateway's log) |
+| Device check - failed, and **what the computer lacks** in plain words | EPA log lines; the EPA checks configured on the appliance |
+| Gateway session - type, OS, client | the NetScaler |
+| Desktop - registered, maintenance, faults; Workspace app version; logon time and its slowest step; failed launches with the reason | Citrix Director |
+| **Network - where the delay is**: the user's home network / Wi-Fi, the internet, the data centre, or the desktop | Director's ICA round trip with WAN / data-centre latency, plus the dashboard's ping to the user's public address and a TCP check to the desktop |
+
+A *What to do* list leads the card. Without Director the account, sign-in, device check and Gateway checks still work.
+
+**Citrix Director** - **Settings → Citrix Director**: on premises, the Monitor Service address (`https://<Delivery Controller>/Citrix/Monitor/OData/v4/Data`) and a `DOMAIN\user` account with a Citrix administrator role that can read monitoring data (NTLM); or Citrix Cloud with the customer ID and an API client (ID and secret). Read-only. Kept in `director.json` and copied to an external database.
+
+**EPA failures** - the Gateway's client-security / EPA failure lines (classic `CLISEC` checks and nFactor EPA, best with *client security log* on the EPA action) are stored as *Device check (EPA) failed* events and shown on the Security tab too. The expression is put in words (antivirus and its real-time protection, firewall, disk encryption, updates, domain membership, device certificate, OS version, registry, process, file, service); when the line names only the EPA action, its configured expression is used.
 
 ### Session timeout
 
@@ -314,7 +340,7 @@ What goes into it:
 |---|---|---|
 | Session history | `nsd_sessions` | one row per session, same retention as the built-in store |
 | Failover history | `nsd_failover_events` | one row per HA change; `detail` holds both nodes before and after (JSON) |
-| A copy of the settings | `nsd_settings` | instances (**including NetScaler passwords**), the admin login (hash), LDAP settings, last HA state, checklist marks, security review marks, accounts and levels (hashes) |
+| A copy of the settings | `nsd_settings` | instances (**including NetScaler passwords**), the admin login (hash), LDAP settings, last HA state, checklist marks, security review marks, accounts and roles (hashes), the Director connection |
 
 Not stored there: the TLS certificate and its CA, the session secret, and the database connection itself — those belong to one appliance.
 
@@ -441,8 +467,10 @@ python app.py            # serves HTTPS on :443 by default
 - `GET  /api/posture/review?node=...` — the security review (`fresh=1` reads the appliance again)
 - `POST /api/posture/mark` — `{ "app": "lb:Web_LB", "exposure": "internet" | "internal" | "" }` or `{ "key": "<finding key>", "accept": true, "note": "..." }`
 - `GET  /api/posture/tls/targets` — SSL virtual servers that can be tested, with their last result
-- `GET/POST /api/access` — accounts and levels (owner): `{ "action": "save" | "delete", "type": "local_user" | "local_group" | "ldap_user" | "ldap_group", "name": "...", "role": "read" | "write" | "owner", "password": "...", "members": [...] }`, `{ "action": "default", "ldap_default_role": "none" | "read" | "write" | "owner" }`
-- `GET/POST /api/appliance/dns` — the appliance's DNS servers (owner): `{ "servers": ["192.0.2.53"] }`, `[]` for DHCP / the console's
+- `GET/POST /api/access` — accounts and roles (settings): `{ "action": "save" | "delete", "type": "local_user" | "local_group" | "ldap_user" | "ldap_group", "name": "...", "roles": ["helpdesk", "system", "security", "ciso"], "password": "...", "members": [...] }`, `{ "action": "default", "ldap_default_roles": [...] }`
+- `GET  /api/troubleshoot/user?user=dana` — the helpdesk's card for one user
+- `GET/POST /api/director`, `POST /api/director/test` — the Citrix Director connection (settings)
+- `GET/POST /api/appliance/dns` — the appliance's DNS servers (settings): `{ "servers": ["192.0.2.53"] }`, `[]` for DHCP / the console's
 - `POST /api/posture/mark` — `{ "external": "gateway:GW_VS", "ip": "203.0.113.10", "host": "gw.example.com" }` (empty `ip` removes it)
 - `GET  /api/posture/tls/config?key=lb:Web_LB` — the TLS view of a virtual server from the configuration
 - `POST /api/posture/mark` — `{ "published": "lb:Web_LB", "on": true }` adds a server to the live test
@@ -507,7 +535,8 @@ This runs the app with `APP_SSL=0`, `APP_PORT=8080`, `TRUST_PROXY=1` (so it hono
 - **LDAP: `strongerAuthRequired` (or `confidentialityRequired`):** the directory requires signing or encryption - set Encryption to StartTLS or LDAPS in Settings → LDAP. The domain controller needs a certificate; with *Verify* on, paste the CA that signed it.
 - **TLS test says the address cannot be reached:** the test runs from the dashboard; it needs a route to the virtual server's address and port.
 - **TLS test through NAT:** save the virtual server's **external address** (with its host name) on the TLS test, then *Connect to: the external address* - no DNS lookup is needed.
-- **A user sees no settings or cannot mark anything:** their level is *Read only* (or *Write* for the settings) - an owner changes it in Settings → Users & permissions.
+- **A user sees only some tabs:** that is their role - the System team or the built-in admin changes it in Settings → Users & permissions.
+- **The user card has no desktop / network checks:** connect Citrix Director in Settings → Citrix Director (the account needs a Citrix role that can read monitoring data). The home / internet split needs the dashboard to ping the user's public address (ICMP out to the internet).
 - **TLS test: "no TLS handshake succeeded":** the reasons per protocol are listed. Give the public host name (SNI) - a virtual server with SNI and no default certificate refuses a hello without it; if the VIP is published through NAT or a TLS-inspecting firewall sits on the way, choose *Connect to: the host name's address (DNS)*.
 - **CPU shows "—":** the appliance has no CPU reading at that moment (NetScaler reports 4294967295 then, typically right after a role change); it comes back by itself.
 
@@ -515,7 +544,7 @@ This runs the app with `APP_SSL=0`, `APP_PORT=8080`, `TRUST_PROXY=1` (so it hono
 
 ## Third-party components
 
-The appliance image contains Debian, Docker, Python 3.15 and the Python packages in `requirements.txt` (Flask, SQLAlchemy, requests, cryptography, ldap3, gunicorn, pg8000, PyMySQL, and pymssql with its bundled FreeTDS), each under its own license. The disk image is written with VMware's open-vmdk.
+The appliance image contains Debian, Docker, Python 3.15 and the Python packages in `requirements.txt` (Flask, SQLAlchemy, requests, requests-ntlm with pyspnego, cryptography, ldap3, gunicorn, pg8000, PyMySQL, and pymssql with its bundled FreeTDS), each under its own license. The disk image is written with VMware's open-vmdk.
 
 **Known vulnerabilities.** Every release build checks the dashboard image with [pip-audit](https://github.com/pypa/pip-audit) (Python packages) and [Trivy](https://github.com/aquasecurity/trivy) (the whole image, Debian packages included) and fails when either finds a known vulnerability that has a fix. The Debian packages in the image are upgraded at every build; the appliance's own Debian installs security updates every day (`unattended-upgrades`).
 

@@ -214,11 +214,11 @@
                         </button>
                         <button type="button" class="seg-btn active" data-src="local" onclick="setAuthSource('local')">
                             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>
-                            Local Admin
+                            Local account
                         </button>
                     </div>
                     {% if not ldap_on %}
-                    <p class="text-xs text-blue-300 opacity-70 mt-2">LDAP isn't configured yet — sign in as <strong>Local Admin</strong>, then set it up in <strong>Settings → LDAP / Active Directory</strong>.</p>
+                    <p class="text-xs text-blue-300 opacity-70 mt-2">LDAP isn't configured yet — sign in with <strong>Local account</strong> (the built-in admin), then set it up in <strong>Settings → LDAP / Active Directory</strong>.</p>
                     {% endif %}
                 </div>
 

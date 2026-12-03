@@ -30,6 +30,9 @@ import requests
 import access
 import appliance
 import db
+import director
+import epa
+import troubleshoot
 import ha_events
 import security
 from posture import netscaler as posture_ns, review as posture_review, tls_scan
@@ -106,7 +109,8 @@ HA_STATE_FILE = os.getenv('HA_STATE_FILE') or _data_path('ha_last_state.json')
 SECURITY_FILE = os.getenv('SECURITY_FILE') or _data_path('security_checklist.json')
 POSTURE_FILE = os.getenv('POSTURE_FILE') or _data_path('security_review.json')   # exposure + accepted risks
 TLS_SCANS_FILE = os.getenv('TLS_SCANS_FILE') or _data_path('tls_tests.json')     # the last TLS test per server
-ACCESS_FILE = os.getenv('ACCESS_FILE') or _data_path('access.json')              # accounts and permission levels
+ACCESS_FILE = os.getenv('ACCESS_FILE') or _data_path('access.json')              # accounts and roles
+DIRECTOR_FILE = os.getenv('DIRECTOR_FILE') or _data_path('director.json')        # Citrix Director connection
 APP_SECRET_FILE = os.getenv('APP_SECRET_FILE') or _data_path('.app_secret')
 LOG_FILE = os.getenv('APP_LOG_FILE') or _data_path('netscaler_complete.log')
 
@@ -345,7 +349,7 @@ def _check_scope_params():
 # Endpoints that talk to a NetScaler, not to an SDX Management Service.
 _NETSCALER_ONLY = ('/api/system-stats', '/api/ha-status', '/api/lb-vservers', '/api/services', '/api/certificates',
                    '/api/user-sessions', '/api/session-', '/api/failover-history', '/api/unlock-user', '/api/security/',
-                   '/api/nextgen-debug', '/api/detect-api')
+                   '/api/nextgen-debug', '/api/detect-api', '/api/troubleshoot')
 
 @app.before_request
 def _enforce_idle_timeout():
@@ -442,9 +446,12 @@ APP_TZ_NAME, APP_TZ = _app_timezone()
 
 @app.context_processor
 def _template_globals():
-    role = current_role() if session.get('logged_in') else 'none'
-    return {"app_tz": APP_TZ_NAME, "user_name": session.get('user', ''), "user_role": role,
-            "user_role_label": access.LABEL.get(role, role), "user_backend": session.get('auth_backend', '')}
+    if not session.get('logged_in'):
+        return {"app_tz": APP_TZ_NAME}
+    roles = current_roles()
+    return {"app_tz": APP_TZ_NAME, "user_name": session.get('user', ''), "user_roles": roles or [],
+            "user_admin": roles is None, "user_role_label": access.label(roles, admin=roles is None),
+            "user_caps": access.caps_json(current_caps()), "user_backend": session.get('auth_backend', '')}
 
 # Bounded retention for failover history: when it reaches 80% of the cap, prune
 # back to 50% (keeping the most recent events) so the file never fills up.
@@ -576,40 +583,44 @@ def _is_builtin_admin() -> bool:
     # a session from before 1.29.0: only the built-in admin could sign in locally
     return str(session.get('user') or '') == str(auth_config.get('username') or '')
 
-def current_role() -> str:
-    """The signed-in user's level. Local accounts are looked up on every request, so
-    a changed or removed account takes effect at once; a directory user keeps the
-    level found at sign-in."""
+def current_roles():
+    """The signed-in user's roles; None for the built-in admin (everything). Local
+    accounts are looked up on every request, so a changed or removed account takes
+    effect at once; a directory user keeps the roles found at sign-in."""
     if not session.get('logged_in'):
-        return 'none'
+        return []
     if _is_builtin_admin():
-        return 'owner'
+        return None
     if session.get('auth_backend') == 'local':
-        return access.local_role(get_access(), session.get('user'))
-    r = session.get('role')
-    return r if r in access.RANK else get_access().get('ldap_default_role', 'read')
+        return access.local_roles(get_access(), session.get('user')) or []
+    r = session.get('roles')
+    if isinstance(r, list):
+        return [x for x in access.ROLES if x in r]
+    return list(get_access().get('ldap_default_roles') or [])      # a session from before 1.30.0
 
-def role_required(need):
-    """After @login_required: refuse a user whose level is below `need`."""
+def current_caps() -> dict:
+    roles = current_roles()
+    return access.caps(roles or [], admin=roles is None)
+
+def can(action: str) -> bool:
+    return action in current_caps()['actions']
+
+def role_required(action):
+    """After @login_required: refuse a user whose roles do not include `action`."""
     def deco(fn):
         @wraps(fn)
         def _wrapped(*args, **kwargs):
-            r = current_role()
-            if not access.allows(r, need):
-                return jsonify({'error': f"Your permission level ({access.LABEL.get(r, r)}) does not allow this - "
-                                         f"it needs {access.LABEL[need]}.", 'code': 'forbidden'}), 403
+            if not can(action):
+                return jsonify({'error': 'Your role does not allow this.', 'code': 'forbidden'}), 403
             return fn(*args, **kwargs)
         return _wrapped
     return deco
 
-def _denied(need):
-    """The 403 answer when the user's level is below `need`, else None (for routes
-    where only some methods need more than reading)."""
-    r = current_role()
-    if access.allows(r, need):
+def _denied(action):
+    """The 403 answer when the user's roles do not include `action`, else None."""
+    if can(action):
         return None
-    return jsonify({'success': False, 'error': f"Your permission level ({access.LABEL.get(r, r)}) does not allow this - "
-                                               f"it needs {access.LABEL[need]}.", 'code': 'forbidden'}), 403
+    return jsonify({'success': False, 'error': 'Your role does not allow this.', 'code': 'forbidden'}), 403
 
 def login_required(fn):
     @wraps(fn)
@@ -618,8 +629,8 @@ def login_required(fn):
         if not session.get('logged_in'):
             if wants_json: return jsonify({'error': 'Authentication required'}), 401
             return redirect(url_for('login'))
-        # A local account that was removed (or lost every level) is signed out.
-        if session.get('auth_backend') == 'local' and not _is_builtin_admin() and current_role() == 'none':
+        # A local account that was removed (or lost every role) is signed out.
+        if session.get('auth_backend') == 'local' and not _is_builtin_admin() and not current_roles():
             session.clear()
             if wants_json: return jsonify({'error': 'Authentication required'}), 401
             return redirect(url_for('login'))
@@ -628,6 +639,11 @@ def login_required(fn):
                 and request.endpoint not in ("change_password", "logout")):
             if wants_json: return jsonify({'error': 'Password change required'}), 403
             return redirect(url_for('change_password'))
+        # Each API call is checked against what the user's roles open.
+        if request.path.startswith('/api/'):
+            need = access.api_need(request.path, request.method)
+            if not access.allowed(current_caps(), need):
+                return jsonify({'error': 'Your role does not open this.', 'code': 'forbidden'}), 403
         return fn(*args, **kwargs)
     return _wrapped
 
@@ -760,8 +776,8 @@ def ldap_authenticate(username: str, password: str) -> bool:
     return ldap_sign_in(username, password) is not None
 
 def ldap_sign_in(username: str, password: str):
-    """(level, why) for a directory user whose password is right and who has a
-    level (their own entry, a group's, or the directory default); else None."""
+    """(roles, why) for a directory user whose password is right and who has a
+    role (their own entry, a group's, or the directory default); else None."""
     if not ldap_enabled(): return None
     if not username or not password: return None
     cfg = get_ldap_config()
@@ -780,10 +796,10 @@ def ldap_sign_in(username: str, password: str):
             entry = finder.entries[0]
             user_dn = entry.entry_dn
             allowed_ok = _ldap_user_in_group(finder, user_dn, entry, cfg['allowed_group_dn'], cfg)
-            role, why = access.ldap_role(get_access(), username,
-                                         lambda g: _ldap_user_in_group(finder, user_dn, entry, g, cfg), allowed_ok)
-            if role == 'none':
-                logger.info(f"LDAP: '{username}' has no permission level ({why})")
+            role, why = access.ldap_roles(get_access(), username,
+                                          lambda g: _ldap_user_in_group(finder, user_dn, entry, g, cfg), allowed_ok)
+            if not role:
+                logger.info(f"LDAP: '{username}' has no role ({why})")
                 return None
 
         # Empty DN + password would be an anonymous simple bind on many servers,
@@ -1758,18 +1774,18 @@ def login():
             got = ldap_sign_in(username, password)
             if got:
                 backend, role = 'ldap', got[0]
-                logger.info(f"LDAP sign-in: {username[:64]!r} as {role} ({got[1]})")
+                logger.info(f"LDAP sign-in: {username[:64]!r} as {', '.join(role)} ({got[1]})")
         else:
             # Both checks always run, so a wrong user name costs the same as a wrong password.
             user_ok = hmac.compare_digest(username.encode('utf-8'), str(auth_config.get('username') or '').encode('utf-8'))
             pw_ok = verify_password(password, auth_config.get('password_hash'))
             if user_ok and pw_ok:
-                backend, role, builtin = 'local', 'owner', True
+                backend, role, builtin = 'local', None, True
             elif not user_ok:
                 local_acct = access.local_user(get_access(), username)
                 if local_acct and verify_password(password, local_acct['password_hash']):
-                    r = access.local_role(get_access(), username)
-                    if r != 'none':
+                    r = access.local_roles(get_access(), username)
+                    if r:
                         backend, role, username = 'local', r, local_acct['username']
 
         if backend:
@@ -1779,7 +1795,7 @@ def login():
             session['user'] = username
             session['auth_backend'] = backend
             session['builtin'] = builtin
-            session['role'] = role
+            session['roles'] = role
             session.permanent = True
             session['last_active'] = time.time()
             if local_acct:
@@ -1915,7 +1931,7 @@ def _ldap_from_body(body: dict) -> dict:
 
 @app.route('/api/ldap-settings', methods=['GET', 'POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_ldap_settings():
     if request.method == 'POST':
         body = request.get_json(force=True, silent=True)
@@ -1933,7 +1949,7 @@ def api_ldap_settings():
 
 @app.route('/api/ldap-test', methods=['POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_ldap_test():
     body = request.get_json(force=True, silent=True) or {}
     # Test against the submitted values, filling blanks from the stored config.
@@ -1961,11 +1977,13 @@ def api_ldap_test():
 # ======================================================================================
 @app.route('/api/access', methods=['GET', 'POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_access():
     if request.method == 'GET':
         out = access.public(get_access())
         out.update(builtin_admin=auth_config.get('username') or 'admin', ldap_enabled=ldap_enabled(),
+                   roles=[{'id': r, 'label': access.LABEL[r], 'tabs': sorted(access.CAPS[r]['tabs']),
+                           'views': sorted(access.CAPS[r]['views']), 'actions': sorted(access.CAPS[r]['actions'])} for r in access.ROLES],
                    allowed_group_dn=get_ldap_config().get('allowed_group_dn', ''), me=session.get('user'),
                    my_backend=session.get('auth_backend'), min_password=PASSWORD_MIN_LENGTH)
         return jsonify(out)
@@ -1973,21 +1991,24 @@ def api_access():
     action, kind = str(body.get('action') or ''), str(body.get('type') or '')
     cfg = json.loads(json.dumps(get_access()))
     me, my_backend = str(session.get('user') or ''), session.get('auth_backend')
-    role = body.get('role')
+    roles = body.get('roles')
+    roles = [r for r in access.ROLES if isinstance(roles, list) and r in roles]
 
     def err(msg, code=400):
         return jsonify({'success': False, 'error': msg}), code
 
     if action == 'default':
-        if body.get('ldap_default_role') not in ('none',) + access.ROLES:
-            return err('Unknown level.')
-        cfg['ldap_default_role'] = body['ldap_default_role']
+        want = body.get('ldap_default_roles')
+        if not isinstance(want, list) or any(r not in access.ROLES for r in want):
+            return err('Unknown role.')
+        cfg['ldap_default_roles'] = [r for r in access.ROLES if r in want]
+        cfg.pop('ldap_default_role', None)
         save_access(cfg)
         return jsonify({'success': True})
     if kind not in ('local_user', 'local_group', 'ldap_user', 'ldap_group'):
         return err('Unknown account type.')
-    if action == 'save' and role not in access.ROLES:
-        return err('Choose a permission level.')
+    if action == 'save' and not roles:
+        return err('Choose at least one role.')
     key = {'local_user': ('local_users', 'username'), 'local_group': ('local_groups', 'name'),
            'ldap_user': ('ldap_users', 'username'), 'ldap_group': ('ldap_groups', 'group')}[kind]
     name = str(body.get('name') or '').strip()
@@ -1999,10 +2020,10 @@ def api_access():
     cur = next((e for e in lst if str(e[key[1]]).lower() == name.lower()), None)
     # An owner must not lock themselves out by accident.
     if kind == 'local_user' and my_backend == 'local' and not _is_builtin_admin() and name.lower() == me.lower():
-        if action == 'delete' or (action == 'save' and role != 'owner'):
-            return err('You cannot remove or lower your own account - ask another owner.')
+        if action == 'delete' or (action == 'save' and 'system' not in roles):
+            return err('You cannot remove your own account or take the System team role from it - ask someone else.')
     if kind == 'local_user' and name.lower() == str(auth_config.get('username') or '').lower():
-        return err('That is the built-in admin account - it is always an owner.')
+        return err('That is the built-in admin account - it always has every role.')
     if action == 'delete':
         if not cur:
             return err('No such entry.', 404)
@@ -2026,7 +2047,8 @@ def api_access():
         if cur is None:
             cur = {'username': name, 'created': datetime.now(APP_TZ).isoformat(timespec='seconds')}
             lst.append(cur)
-        cur['role'] = role
+        cur['roles'] = roles
+        cur.pop('role', None)
         if pw:
             cur['password_hash'] = hash_password(pw)
         groups = body.get('groups')
@@ -2041,25 +2063,235 @@ def api_access():
         if cur is None:
             cur = {'name': name, 'members': []}
             lst.append(cur)
-        cur['role'] = role
+        cur['roles'] = roles
+        cur.pop('role', None)
         if isinstance(body.get('members'), list):
             cur['members'] = [str(m) for m in body['members']]
     elif kind == 'ldap_user':
         if cur is None:
             cur = {'username': name}
             lst.append(cur)
-        cur['role'] = role
+        cur['roles'] = roles
+        cur.pop('role', None)
     else:
         if any(c in name for c in '()*\x00'):
             return err('A group is a DN (CN=...,OU=...) or a group name.')
         if cur is None:
             cur = {'group': name}
             lst.append(cur)
-        cur['role'] = role
+        cur['roles'] = roles
+        cur.pop('role', None)
     saved = save_access(cfg)
     if kind == 'local_user' and not access.local_user(saved, name):
         return err('The account could not be saved.')
     return jsonify({'success': True})
+
+# ======================================================================================
+# Citrix Director (Settings -> Citrix Director) and the helpdesk's user card
+# ======================================================================================
+_DIRECTOR_FIELDS = ('enabled', 'mode', 'url', 'username', 'password', 'customer_id', 'client_id', 'client_secret',
+                    'verify_tls', 'timeout')
+_DIRECTOR_SECRETS = ('password', 'client_secret')
+
+def _clean_director(d) -> dict:
+    d = d if isinstance(d, dict) else {}
+    out = {'enabled': _as_bool(d.get('enabled')), 'mode': 'cloud' if d.get('mode') == 'cloud' else 'onprem',
+           'url': str(d.get('url') or '').strip()[:500], 'username': str(d.get('username') or '').strip()[:200],
+           'password': str(d.get('password') or '')[:500], 'customer_id': str(d.get('customer_id') or '').strip()[:100],
+           'client_id': str(d.get('client_id') or '').strip()[:200], 'client_secret': str(d.get('client_secret') or '')[:500],
+           'verify_tls': _as_bool(d.get('verify_tls'), True) if 'verify_tls' in d else True}
+    try:
+        out['timeout'] = min(max(int(d.get('timeout') or 15), 3), 60)
+    except (TypeError, ValueError):
+        out['timeout'] = 15
+    if out['url'] and not re.match(r'^https?://', out['url'], re.I):
+        out['url'] = ''
+    return out
+
+def _load_director():
+    try:
+        with open(DIRECTOR_FILE, 'r', encoding='utf-8') as f:
+            return _clean_director(json.load(f))
+    except FileNotFoundError:
+        return _clean_director({})
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"{DIRECTOR_FILE} could not be read ({e})")
+        return _clean_director({})
+
+DIRECTOR_CFG = _load_director()
+
+def save_director(new: dict, keep_secrets=True) -> dict:
+    global DIRECTOR_CFG
+    merged = dict(DIRECTOR_CFG)
+    merged.update({k: v for k, v in (new or {}).items() if k in _DIRECTOR_FIELDS})
+    if keep_secrets:
+        for k in _DIRECTOR_SECRETS:
+            if not (new or {}).get(k):
+                merged[k] = DIRECTOR_CFG.get(k, '')
+    clean = _clean_director(merged)
+    _write_json(DIRECTOR_FILE, clean, indent=2)
+    DIRECTOR_CFG = clean
+    db.documents_changed()
+    return clean
+
+def _director_ready(cfg=None) -> bool:
+    c = cfg or DIRECTOR_CFG
+    if not c.get('enabled'):
+        return False
+    if c.get('mode') == 'cloud':
+        return bool(c.get('customer_id') and c.get('client_id') and c.get('client_secret'))
+    return bool(c.get('url') and c.get('username') and c.get('password'))
+
+@app.route('/api/director', methods=['GET', 'POST'])
+@login_required
+@role_required('settings')
+def api_director():
+    if request.method == 'GET':
+        view = {k: v for k, v in DIRECTOR_CFG.items() if k not in _DIRECTOR_SECRETS}
+        view.update({f'{k}_set': bool(DIRECTOR_CFG.get(k)) for k in _DIRECTOR_SECRETS})
+        return jsonify(view)
+    body = request.get_json(force=True, silent=True) or {}
+    if body.get('url') and not re.match(r'^https?://', str(body['url']).strip(), re.I):
+        return jsonify({'success': False, 'error': 'The URL must start with http:// or https://'}), 400
+    save_director(body)
+    return jsonify({'success': True})
+
+@app.route('/api/director/test', methods=['POST'])
+@login_required
+@role_required('settings')
+def api_director_test():
+    body = request.get_json(force=True, silent=True) or {}
+    cfg = dict(DIRECTOR_CFG)
+    cfg.update({k: v for k, v in body.items() if k in _DIRECTOR_FIELDS and (k not in _DIRECTOR_SECRETS or v)})
+    cfg = _clean_director(dict(cfg, enabled=True))
+    if not _director_ready(cfg):
+        return jsonify({'success': False, 'message': 'Fill in the address, user and password (or the Citrix Cloud API client).'})
+    ok, msg = director.Director(cfg).test()
+    return jsonify({'success': ok, 'message': msg})
+
+def ldap_account_status(username: str) -> dict:
+    """The user's Active Directory account, read with the dashboard's LDAP settings:
+    locked, disabled, password expired - what a helpdesk asks first."""
+    if not ldap_enabled() or not username:
+        return {}
+    cfg = get_ldap_config()
+    short = str(username).split('\\')[-1].split('@')[0]
+    try:
+        from ldap3 import SUBTREE
+        from ldap3.utils.conv import escape_filter_chars
+        with _ldap_bind(_ldap_server(cfg), cfg, cfg['bind_dn'], cfg['bind_pw']) as c:
+            c.search(cfg['base_dn'], f"({cfg['user_attr']}={escape_filter_chars(short)})", search_scope=SUBTREE,
+                     attributes=['userAccountControl', 'lockoutTime', 'msDS-User-Account-Control-Computed',
+                                 'msDS-UserPasswordExpiryTimeComputed', 'badPwdCount', 'displayName'])
+            if not c.entries:
+                return {'found': False}
+            e = c.entries[0].entry_attributes_as_dict
+    except Exception as ex:
+        return {'error': _ldap_error_text(ex)}
+    def one(k):
+        v = e.get(k)
+        return v[0] if isinstance(v, list) and v else v
+    uac = int(one('userAccountControl') or 0)
+    computed = int(one('msDS-User-Account-Control-Computed') or 0)
+    lock = one('lockoutTime')
+    locked = bool(computed & 0x10)
+    if not locked and lock:
+        try:
+            locked = (lock.timestamp() if hasattr(lock, 'timestamp') else int(lock)) > 0
+        except Exception:
+            locked = False
+    out = {'found': True, 'display_name': str(one('displayName') or ''), 'locked': locked,
+           'disabled': bool(uac & 0x2), 'password_expired': bool(computed & 0x800000),
+           'bad_password_count': int(one('badPwdCount') or 0)}
+    exp = one('msDS-UserPasswordExpiryTimeComputed')
+    try:
+        if exp is not None and int(exp) not in (0, 0x7FFFFFFFFFFFFFFF):
+            secs = int(exp) / 10_000_000 - 11644473600
+            out['password_days_left'] = int((secs - time.time()) // 86400)
+    except (TypeError, ValueError):
+        pass
+    return out
+
+_ts_cache = {}
+
+@app.route('/api/troubleshoot/user')
+@login_required
+def api_troubleshoot_user():
+    """The helpdesk's card for one user: account, sign-in, device check, Gateway
+    session, desktop, logon time, network - each with what to tell the user."""
+    inst = request.args.get('instance')
+    user = str(request.args.get('user') or '').strip()
+    if not user or len(user) > 128 or not re.match(r'^[\w.@\\ -]+$', user):
+        return jsonify({'error': 'Enter a user name.'}), 400
+    try:
+        iid = str(get_instance(inst).get('id'))
+        node, cfg = _sec_node(inst)
+    except KeyError as e:
+        return jsonify({'error': str(e)}), 400
+    short = user.split('\\')[-1].split('@')[0].lower()
+    same = lambda u: str(u or '').split('\\')[-1].split('@')[0].lower() == short
+    since = time.time() - 86400
+    nitro = get_nitro(node, inst) if cfg.get('ip') else None
+    ns_live, ica, aaa_locked, ns_error = [], [], False, ''
+    if nitro is not None:
+        try:
+            ns_live = [r for r in _live_sessions(nitro, iid) if same(r.get('user'))]
+        except Exception as e:
+            ns_error = f'The NetScaler could not be read: {str(e)[:120]}'
+        try:
+            ica = [c for c in ((nitro._get('/config/vpnicaconnection', custom_timeout=5) or {}).get('vpnicaconnection') or [])
+                   if isinstance(c, dict) and same(c.get('username'))]
+        except Exception:
+            ica = []
+        try:
+            aaa_locked = any(same(r.get('user')) and r.get('status') == 'Locked' for r in _locked_and_failed_rows(nitro))
+        except Exception:
+            aaa_locked = False
+    try:
+        events = [e for e in db.get_security_events(instance=iid, since=since, kinds=security.SESSION_KINDS + ('epa_fail', 'lockout', 'login_failed'),
+                                                    text=short, limit=500) if same(e.get('username'))]
+        for e in events:
+            if isinstance(e.get('detail'), str):
+                try: e['fields'] = json.loads(e['detail'])
+                except Exception: e['fields'] = {}
+            elif isinstance(e.get('detail'), dict):
+                e['fields'] = e['detail']
+    except Exception:
+        events = []
+    try:
+        stored = [r for r in db.get_sessions(days=1, instance=iid) if same(r.get('username') or r.get('user'))]
+        evs = db.get_security_events(instance=iid, since=since, kinds=security.SESSION_KINDS, text=short, limit=2000)
+        vmap, smap = _cached_vserver_map(iid)
+        history = [r for r in _sessions_view(stored, evs, vmap, smap, bool(ns_live)) if same(r.get('user'))]
+    except Exception:
+        history = []
+    ad = ldap_account_status(short)
+    if aaa_locked:
+        ad = dict(ad, aaa_locked=True)
+    report, dir_error = None, ''
+    if _director_ready():
+        key = (short, int(time.time() // 30))
+        report = _ts_cache.get(key)
+        if report is None:
+            try:
+                report = director.Director(DIRECTOR_CFG).user_report(short)
+                _ts_cache.clear()
+                _ts_cache[key] = report
+            except Exception as e:
+                dir_error = str(e)[:200]
+    epa_checks = []
+    if nitro is not None:
+        try:
+            epa_checks = epa.checks(nitro)
+        except Exception:
+            epa_checks = []
+    out = troubleshoot.build(user, [r for r in history if r.get('status') == 'Active'] or ns_live, ica, events, history,
+                             ad, report, epa_checks, do_ping=request.args.get('ping', '1') == '1')
+    out.update(ns_error=ns_error, director_error=dir_error, director_configured=_director_ready(),
+               ad=ad, ldap_configured=ldap_enabled(), can_unlock=can('unlock'),
+               sessions=[{k: r.get(k) for k in ('type', 'status', 'ip', 'gateway', 'start', 'end', 'duration', 'end_reason')}
+                         for r in history[:5]])
+    return jsonify(out)
 
 # ======================================================================================
 # External database (Settings -> Database)
@@ -2082,6 +2314,7 @@ def _db_documents():
         'security': (dict(SEC_MARKS), os.path.exists(SECURITY_FILE)),
         'posture': (dict(POSTURE_MARKS), os.path.exists(POSTURE_FILE)),
         'access': (dict(ACCESS), os.path.exists(ACCESS_FILE)),
+        'director': (dict(DIRECTOR_CFG), os.path.exists(DIRECTOR_FILE)),
     }
 
 def _detect_all_api_modes_soon():
@@ -2130,6 +2363,8 @@ def _db_apply_document(name, doc):
             SEC_MARKS.update(clean)
     elif name == 'access':
         save_access(doc)
+    elif name == 'director':
+        save_director(doc, keep_secrets=False)
     elif name == 'posture':
         clean = _clean_posture(doc)
         with _posture_lock:
@@ -2143,7 +2378,7 @@ db.register_documents(_db_documents, _db_apply_document)
 @login_required
 def api_database():
     if request.method != 'GET':
-        d = _denied('owner')
+        d = _denied('settings')
         if d: return d
     if request.method == 'GET':
         return jsonify(db.status())
@@ -2189,7 +2424,7 @@ def api_database():
 
 @app.route('/api/database/test', methods=['POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_database_test():
     body = request.get_json(force=True, silent=True)
     if not isinstance(body, dict):
@@ -2254,7 +2489,7 @@ def _clean_instance(inst, idx, stored_by_id):
 
 @app.route('/api/settings', methods=['GET', 'POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_settings():
     if request.method == 'POST':
         body = request.get_json(force=True, silent=True)
@@ -2698,7 +2933,7 @@ def start_api_detect_thread():
 
 @app.route('/api/detect-api', methods=['POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_detect_api():
     """Re-run API capability detection now, without restarting the dashboard —
     so enabling the Next-Gen API on the appliance is picked up immediately."""
@@ -2713,7 +2948,7 @@ def api_detect_api():
 
 @app.route('/api/nextgen-debug')
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_nextgen_debug():
     """Why Next-Gen isn't being used: version, reachable management paths, and
     the actual login error for each node of the instance."""
@@ -2755,7 +2990,7 @@ def api_instances():
 
 @app.route('/api/tls-cert', methods=['POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_tls_cert():
     body = request.get_json(force=True, silent=True) or {}
     cert_val = body.get('cert')
@@ -2804,7 +3039,7 @@ def api_tls_ca():
 
 @app.route('/api/tls-csr', methods=['POST'])
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_tls_csr():
     """Generate a new key + CSR to be signed by your own/corporate CA."""
     body = request.get_json(force=True, silent=True) or {}
@@ -3599,7 +3834,7 @@ def api_user_sessions():
 
 @app.route('/api/session-debug')
 @login_required
-@role_required('owner')
+@role_required('settings')
 def api_session_debug():
     """One-shot diagnostics (values truncated, secrets redacted): per-node
     reachability + hostname (for the 'secondary hostname missing' case) and the
@@ -3752,7 +3987,6 @@ def _explain_failovers(instance_id, events):
 
 @app.route('/api/unlock-user', methods=['POST'])
 @login_required
-@role_required('write')
 def api_unlock_user():
     body = request.get_json(force=True, silent=True) or {}
     inst = body.get('instance')
@@ -3915,7 +4149,6 @@ def api_security_checklist():
 
 @app.route('/api/security/mark', methods=['POST'])
 @login_required
-@role_required('write')
 def api_security_mark():
     body = request.get_json(force=True, silent=True) or {}
     iid = str(get_instance(request.args.get('instance')).get('id'))
@@ -4140,10 +4373,13 @@ def api_posture_review():
 
 @app.route('/api/posture/mark', methods=['POST'])
 @login_required
-@role_required('write')
 def api_posture_mark():
     body = request.get_json(force=True, silent=True) or {}
     iid = str(get_instance(request.args.get('instance')).get('id'))
+    need = 'tls' if ('external' in body or 'published' in body) else 'review_mark'
+    d = _denied(need)
+    if d:
+        return d
     with _posture_lock:
         marks = _clean_posture(json.loads(json.dumps(POSTURE_MARKS)))
         mine = marks.setdefault(iid, {'exposure': {}, 'accepted': {}, 'published': []})
@@ -4292,7 +4528,6 @@ def api_posture_tls_result():
 
 @app.route('/api/posture/tls/scan', methods=['POST'])
 @login_required
-@role_required('write')
 def api_posture_tls_scan():
     inst = request.args.get('instance')
     body = request.get_json(force=True, silent=True) or {}
@@ -4386,7 +4621,7 @@ def api_posture_tls_job(jid):
 # Error Handlers
 # ======================================================================================
 # Version/health endpoints, plus upload-based upgrades when running as the appliance.
-appliance.register(app, login_required, DATA_DIR, logger, owner_required=role_required('owner'))
+appliance.register(app, login_required, DATA_DIR, logger, owner_required=role_required('settings'))
 
 @app.errorhandler(404)
 def _404(err):

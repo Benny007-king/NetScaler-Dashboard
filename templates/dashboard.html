@@ -105,7 +105,16 @@
     .tls-target.active { border-color: rgba(59,130,246,.6); background: rgba(59,130,246,.1); }
     .yes { color: #6ee7b7; } .no { color: #fca5a5; } .meh { color: #fcd34d; }
     .rev-table td { vertical-align: middle; }
-    body.role-read .need-write, body:not(.role-owner) .need-owner { display: none !important; }
+    body:not(.can-unlock) .act-unlock, body:not(.can-checklist_mark) .act-checklist_mark, body:not(.can-review_mark) .act-review_mark,
+    body:not(.can-tls) .act-tls, body:not(.can-settings) .act-settings { display: none !important; }
+    .role-pill { display: inline-flex; align-items: center; font-size: .68rem; font-weight: 600; padding: .12rem .5rem; border-radius: 9999px; white-space: nowrap; }
+    .role-helpdesk { background: rgba(56,189,248,.16); color: #7dd3fc; } .role-system { background: rgba(16,185,129,.16); color: #6ee7b7; }
+    .role-security { background: rgba(244,114,182,.16); color: #f9a8d4; } .role-ciso { background: rgba(251,191,36,.16); color: #fcd34d; }
+    .ts-tile { background: rgba(15,23,42,.45); border: 1px solid rgba(51,65,85,.65); border-radius: .9rem; padding: .9rem 1rem; display: flex; gap: .8rem; }
+    .ts-ico { width: 2rem; height: 2rem; border-radius: 9999px; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; flex-shrink: 0; }
+    .ts-ok { background: rgba(16,185,129,.18); color: #6ee7b7; } .ts-warn { background: rgba(245,158,11,.2); color: #fcd34d; }
+    .ts-bad { background: rgba(239,68,68,.2); color: #fca5a5; } .ts-unknown { background: rgba(148,163,184,.16); color: #cbd5e1; }
+    .ts-tile.bad { border-color: rgba(239,68,68,.45); } .ts-tile.warn { border-color: rgba(245,158,11,.4); }
     .lvl { display: inline-flex; align-items: center; font-size: .7rem; font-weight: 600; padding: .12rem .5rem; border-radius: 9999px; white-space: nowrap; }
     .lvl-owner { background: rgba(16,185,129,.16); color: #6ee7b7; } .lvl-write { background: rgba(56,189,248,.16); color: #7dd3fc; }
     .lvl-read { background: rgba(148,163,184,.16); color: #cbd5e1; } .lvl-none { background: rgba(239,68,68,.14); color: #fca5a5; }
@@ -146,7 +155,7 @@
     .chart-wrapper-line { position: relative; height: 160px; width: 100%; }
   </style>
 </head>
-<body class="p-4 md:p-8 role-{{ user_role }}">
+<body class="p-4 md:p-8{% for a in (user_caps or {}).get('actions', []) %} can-{{ a }}{% endfor %}">
 
 <div id="secModal" class="hidden fixed inset-0 bg-black/50 backdrop-blur-sm z-[110] flex items-center justify-center fade-in" role="dialog" aria-modal="true" aria-labelledby="secModalTitle" onclick="if(event.target===this)closeCheck()">
   <div class="glass-panel p-6 rounded-2xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
@@ -197,6 +206,11 @@
           <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></svg>
           <span class="min-w-0 text-left"><span class="block text-sm font-medium truncate">Network &amp; DNS</span><span class="set-nav-sub block text-[11px] text-slate-500 truncate">DNS servers of the appliance</span></span>
           <span class="set-nav-chip ml-auto" id="setChip-network"></span>
+        </button>
+        <button type="button" class="set-nav" data-pane="director" onclick="setSettingsPane('director')" role="tab" aria-controls="setpane-director">
+          <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="M7 12l3-3 2 2 4-4"/></svg>
+          <span class="min-w-0 text-left"><span class="block text-sm font-medium truncate">Citrix Director</span><span class="set-nav-sub block text-[11px] text-slate-500 truncate">Desktop, logon and network for the helpdesk</span></span>
+          <span class="set-nav-chip ml-auto" id="setChip-director"></span>
         </button>
         <button type="button" class="set-nav" data-pane="database" onclick="setSettingsPane('database')" role="tab" aria-controls="setpane-database">
           <svg class="w-5 h-5 shrink-0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13"/><path d="M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/></svg>
@@ -288,12 +302,13 @@
       <div class="set-pane hidden" id="setpane-users" data-pane="users" role="tabpanel">
         <div class="mb-5">
           <h3 class="text-xl font-semibold text-white">Users &amp; permissions</h3>
-          <p class="text-sm text-slate-400 mt-1">Who can sign in, and what each one may do. Local accounts sign in with <em>Local</em>, directory accounts with <em>LDAP</em>.</p>
+          <p class="text-sm text-slate-400 mt-1">Who can sign in, and which tabs each one sees. Everyone can switch between the instances. Local accounts sign in with <em>Local</em>, directory accounts with <em>LDAP</em>. Someone with several roles sees all their tabs.</p>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
-          <div class="set-card"><span class="lvl lvl-read">Read only</span><p class="text-xs text-slate-400 mt-2">Every tab, charts, history and exports. Changes nothing.</p></div>
-          <div class="set-card"><span class="lvl lvl-write">Write</span><p class="text-xs text-slate-400 mt-2">Also acts: unlocks AAA users, marks checklist items, accepts risks and sets exposure in the review, runs TLS tests.</p></div>
-          <div class="set-card"><span class="lvl lvl-owner">Owner</span><p class="text-xs text-slate-400 mt-2">Also every setting: instances, LDAP, database, certificates, DNS, upgrades &mdash; and these accounts.</p></div>
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
+          <div class="set-card"><span class="role-pill role-helpdesk">Helpdesk</span><p class="text-xs text-slate-400 mt-2"><b class="text-slate-300">Sessions</b> with the user troubleshooting card, and <b class="text-slate-300">Unlock User</b>.</p></div>
+          <div class="set-card"><span class="role-pill role-system">System team</span><p class="text-xs text-slate-400 mt-2"><b class="text-slate-300">All Instances, Overview, Applications, Failover, Certificates</b>, the Security hardening checklist &mdash; and the <b class="text-slate-300">Settings</b>.</p></div>
+          <div class="set-card"><span class="role-pill role-security">Security team</span><p class="text-xs text-slate-400 mt-2"><b class="text-slate-300">Sessions</b> and the whole <b class="text-slate-300">Security</b> tab: checklist, activity, TLS test, security review.</p></div>
+          <div class="set-card"><span class="role-pill role-ciso">CISO</span><p class="text-xs text-slate-400 mt-2">The <b class="text-slate-300">Security review</b> only, with its CISO report.</p></div>
         </div>
         <div class="set-card mb-4">
           <div class="flex items-center justify-between gap-3 mb-3">
@@ -301,7 +316,7 @@
             <button type="button" onclick="accessEdit()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-medium">+ Add</button>
           </div>
           <div class="table-container"><table class="text-sm">
-            <thead><tr><th>Type</th><th>Name</th><th>Level</th><th>Members / groups</th><th></th></tr></thead>
+            <thead><tr><th>Type</th><th>Name</th><th>Roles</th><th>Members / groups</th><th></th></tr></thead>
             <tbody id="accessRows"><tr><td colspan="5" class="text-center text-slate-500 py-6">Loading…</td></tr></tbody>
           </table></div>
         </div>
@@ -312,9 +327,13 @@
               <select id="accType" onchange="accessTypeChanged()" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
                 <option value="local_user">Local user</option><option value="local_group">Local group</option>
                 <option value="ldap_user">AD / LDAP user</option><option value="ldap_group">AD / LDAP group</option></select></div>
-            <div><label for="accRole" class="block text-xs text-slate-400 mb-1">Permission level</label>
-              <select id="accRole" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
-                <option value="read">Read only</option><option value="write">Write</option><option value="owner">Owner</option></select></div>
+            <div><div class="block text-xs text-slate-400 mb-1">Roles</div>
+              <div id="accRoles" class="flex flex-wrap gap-2 text-sm">
+                <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="helpdesk" class="accent-sky-500"> Helpdesk</label>
+                <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="system" class="accent-emerald-500"> System team</label>
+                <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="security" class="accent-pink-500"> Security team</label>
+                <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="ciso" class="accent-amber-500"> CISO</label>
+              </div></div>
             <div class="md:col-span-2"><label for="accName" class="block text-xs text-slate-400 mb-1" id="accNameLabel">User name</label>
               <input id="accName" type="text" autocomplete="off" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
               <p class="text-[11px] text-slate-500 mt-1" id="accNameHint"></p></div>
@@ -331,10 +350,14 @@
         </div>
         <div class="set-card">
           <div class="text-sm font-semibold text-white mb-1">Directory users without an entry of their own</div>
-          <p class="text-xs text-slate-400 mb-3">A directory user who is not listed above and in no listed group gets this level &mdash; if they pass the <em>Allowed Group DN</em> of the LDAP settings (<span id="accAllowed" class="font-mono"></span>). Choose <em>No access</em> to let in only the users and groups listed.</p>
+          <p class="text-xs text-slate-400 mb-3">A directory user who is not listed above and in no listed group gets these roles &mdash; if they pass the <em>Allowed Group DN</em> of the LDAP settings (<span id="accAllowed" class="font-mono"></span>). Tick none to let in only the users and groups listed.</p>
           <div class="flex flex-wrap items-center gap-3">
-            <select id="accDefault" class="bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
-              <option value="none">No access</option><option value="read">Read only</option><option value="write">Write</option><option value="owner">Owner</option></select>
+            <div id="accDefault" class="flex flex-wrap gap-2 text-sm">
+              <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="helpdesk"> Helpdesk</label>
+              <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="system"> System team</label>
+              <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="security"> Security team</label>
+              <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" value="ciso"> CISO</label>
+            </div>
             <button type="button" onclick="saveLdapDefault()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm border border-slate-600">Save</button>
             <span id="accDefMsg" class="text-xs" role="status" aria-live="polite"></span>
           </div>
@@ -364,6 +387,39 @@
             </div>
           </div>
           <p id="dnsHostNote" class="hidden text-xs text-slate-400">This dashboard is not running as the appliance: its DNS comes from the host it runs on (or <span class="font-mono">docker run --dns</span>).</p>
+        </div>
+      </div>
+      <div class="set-pane hidden" id="setpane-director" data-pane="director" role="tabpanel">
+        <div class="mb-5">
+          <h3 class="text-xl font-semibold text-white">Citrix Director</h3>
+          <p class="text-sm text-slate-400 mt-1">With Director&rsquo;s data the helpdesk&rsquo;s user card adds the desktop, the logon time step by step, failed launches and where the network is slow &mdash; the user&rsquo;s home, the internet, the data centre or the desktop. Read-only: the Monitor Service OData API.</p>
+        </div>
+        <div class="set-card">
+          <label class="flex items-center gap-3 mb-4 cursor-pointer"><input type="checkbox" id="dirEnabled" class="w-5 h-5 accent-cyan-500"><span class="text-sm text-white font-semibold">Use Citrix Director</span></label>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="md:col-span-2"><label for="dirMode" class="block text-xs text-slate-400 mb-1">Where the site runs</label>
+              <select id="dirMode" onchange="onDirMode()" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
+                <option value="onprem">On premises &mdash; a Delivery Controller</option><option value="cloud">Citrix Cloud (DaaS)</option></select></div>
+            <div class="dir-onprem md:col-span-2"><label for="dirUrl" class="block text-xs text-slate-400 mb-1">Monitor Service address</label>
+              <input id="dirUrl" type="text" spellcheck="false" placeholder="https://ddc01.corp.example.com/Citrix/Monitor/OData/v4/Data" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono"></div>
+            <div class="dir-onprem"><label for="dirUser" class="block text-xs text-slate-400 mb-1">Account (DOMAIN\user)</label>
+              <input id="dirUser" type="text" autocomplete="off" spellcheck="false" placeholder="CORP\svc-dashboard" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
+            <div class="dir-onprem"><label for="dirPass" class="block text-xs text-slate-400 mb-1">Password <span id="dirPassHint" class="text-slate-500"></span></label>
+              <input id="dirPass" type="password" autocomplete="new-password" placeholder="leave blank to keep" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
+            <div class="dir-cloud"><label for="dirCustomer" class="block text-xs text-slate-400 mb-1">Customer ID</label>
+              <input id="dirCustomer" type="text" autocomplete="off" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
+            <div class="dir-cloud"><label for="dirClientId" class="block text-xs text-slate-400 mb-1">API client ID</label>
+              <input id="dirClientId" type="text" autocomplete="off" spellcheck="false" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
+            <div class="dir-cloud md:col-span-2"><label for="dirSecret" class="block text-xs text-slate-400 mb-1">API client secret <span id="dirSecretHint" class="text-slate-500"></span></label>
+              <input id="dirSecret" type="password" autocomplete="new-password" placeholder="leave blank to keep" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
+            <label class="md:col-span-2 flex items-center gap-2 text-sm text-slate-300 cursor-pointer"><input type="checkbox" id="dirVerify" class="accent-cyan-500"> Verify the server&rsquo;s certificate</label>
+          </div>
+          <p class="text-[11px] text-slate-500 mt-3">On premises the account needs a Citrix administrator role that can read monitoring data (the built-in Read Only Administrator, or a custom role with Director rights). In Citrix Cloud create an API client under Identity and Access Management &rarr; API Access.</p>
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <button type="button" onclick="testDirector()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm border border-slate-600">Test Connection</button>
+            <button type="button" onclick="saveDirector()" class="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-sm border border-cyan-500">Save</button>
+            <span id="dirMsg" class="text-xs basis-full" role="status" aria-live="polite"></span>
+          </div>
         </div>
       </div>
       <div class="set-pane hidden" id="setpane-database" data-pane="database" role="tabpanel">
@@ -513,9 +569,9 @@
     </button>
     <span class="hidden lg:flex flex-col items-end leading-tight px-1" title="Signed in{{ ' through LDAP' if user_backend == 'ldap' else '' }}">
       <span class="text-xs text-white font-medium max-w-[10rem] truncate">{{ user_name }}</span>
-      <span class="text-[10px] {{ 'text-emerald-300' if user_role == 'owner' else ('text-sky-300' if user_role == 'write' else 'text-slate-400') }}">{{ user_role_label }}{% if user_backend == 'local' %} · <a href="/change-password" class="underline decoration-dotted hover:text-white">password</a>{% endif %}</span>
+      <span class="text-[10px] {{ 'text-emerald-300' if user_admin else 'text-sky-300' }} max-w-[14rem] truncate">{{ user_role_label }}{% if user_backend == 'local' and not user_admin %} · <a href="/change-password" class="underline decoration-dotted hover:text-white">password</a>{% endif %}</span>
     </span>
-    <button onclick="openSettings()" class="need-owner bg-slate-700 hover:bg-slate-600 text-white p-2 rounded-lg transition-all ml-1" title="Settings">
+    <button onclick="openSettings()" class="act-settings bg-slate-700 hover:bg-slate-600 text-white p-2 rounded-lg transition-all ml-1" title="Settings">
       <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
     </button>
     <form method="post" action="/logout" class="inline-flex m-0"><button type="submit" class="bg-red-500/10 hover:bg-red-500/20 text-red-400 p-2 rounded-lg transition-all border border-red-500/20" title="Logout" aria-label="Log out">
@@ -539,7 +595,7 @@
     <button onclick="setActiveTab('sessions')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="sessions">Sessions</button>
     <button onclick="setActiveTab('security')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="security">Security</button>
     <button onclick="setActiveTab('certificates')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="certificates">Certificates</button>
-    <button onclick="setActiveTab('unlock')" class="need-write tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="unlock">Unlock User</button>
+    <button onclick="setActiveTab('unlock')" class="tab-btn px-6 py-3 text-sm font-medium text-slate-400 hover:text-white rounded-t-lg" data-tab="unlock">Unlock User</button>
   </div>
 
   <section class="panel hidden fade-in" id="panel-wall">
@@ -683,6 +739,19 @@
   </section>
 
   <section class="panel hidden fade-in" id="panel-sessions">
+    <div class="glass-panel rounded-2xl p-6 mb-6">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 class="text-lg font-semibold text-white">Troubleshoot a user</h2>
+          <p class="text-xs text-slate-400 mt-1">Type the user name: account, sign-in, device check, Gateway, desktop, logon time and network &mdash; and what to tell the user.</p>
+        </div>
+        <form class="flex gap-2" onsubmit="event.preventDefault(); tsLookup();">
+          <input id="tsUser" type="search" autocomplete="off" spellcheck="false" placeholder="user name" aria-label="User name" class="bg-slate-800 border border-slate-700 text-white text-sm rounded-lg py-2.5 px-3 w-64">
+          <button type="submit" id="tsBtn" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2.5 rounded-lg font-medium">Check</button>
+        </form>
+      </div>
+      <div id="tsOut" class="mt-5 hidden"></div>
+    </div>
     <div class="glass-panel rounded-2xl p-6">
       <div class="flex flex-wrap gap-4 mb-6 p-4 bg-slate-900/50 rounded-xl border border-slate-700/50 items-end">
         <div class="flex gap-2">
@@ -1054,8 +1123,20 @@ function parseDateFlexible(v) {
 // The zone the dashboard itself works in (the appliance's time zone), so times
 // read the same in every browser.
 const APP_TZ = {{ app_tz|tojson }};
-const ME = {{ {'name': user_name, 'role': user_role, 'label': user_role_label, 'backend': user_backend}|tojson }};
-const CAN_WRITE = ME.role === 'write' || ME.role === 'owner';
+const ME = {{ {'name': user_name, 'roles': user_roles, 'admin': user_admin, 'label': user_role_label, 'backend': user_backend, 'caps': user_caps}|tojson }};
+const CAN = Object.fromEntries((ME.caps.actions || []).map(a => [a, true]));
+const TAB_ORDER = ['wall', 'overview', 'applications', 'failover', 'sessions', 'security', 'certificates', 'unlock'];
+const SEC_VIEW_ORDER = ['policies', 'settings', 'platform', 'activity', 'tls', 'review'];
+function tabAllowed(t) { return (ME.caps.tabs || []).includes(t); }
+function viewAllowed(v) { return (ME.caps.views || []).includes(v); }
+function applyRoleView() {
+    document.querySelectorAll('.tab-btn').forEach(b => { b.style.display = tabAllowed(b.dataset.tab) ? '' : 'none'; });
+    document.querySelectorAll('#panel-security .sec-tab').forEach(b => { b.style.display = viewAllowed(b.dataset.sview) ? '' : 'none'; });
+    const full = SEC_VIEW_ORDER.every(viewAllowed);
+    document.querySelectorAll('#panel-security .sec-subnav > span').forEach(x => { x.style.display = full ? '' : 'none'; });
+    const nav = document.querySelector('#panel-security .sec-subnav');
+    if (nav) nav.style.display = (ME.caps.views || []).length > 1 ? '' : 'none';
+}
 
 function formatILTime(isoStr) {
     if (!isoStr) return '';
@@ -1230,6 +1311,7 @@ async function openSettings() {
     loadDatabase();
     loadAccess();
     loadDns();
+    loadDirector();
     let pane = 'general';
     try { pane = localStorage.getItem('nsd.settingsPane') || 'general'; } catch (e) { /* storage blocked */ }
     setSettingsPane(pane);
@@ -1250,6 +1332,7 @@ function setSettingsPane(name) {
     });
     const own = { ldap: 'LDAP saves with its own button.', database: 'The database saves with its own button.',
                   users: 'Accounts save with their own buttons.', network: 'DNS servers apply with their own button.',
+                  director: 'Director saves with its own button.',
                   certificate: 'The certificate is uploaded with its own button.', software: 'An upgrade installs with its own button.' };
     const hint = $('setFooterHint');
     if (hint) hint.textContent = (own[name] ? own[name] + ' ' : '') + 'Save & Apply keeps General and NetScaler instances.';
@@ -1435,7 +1518,10 @@ async function saveDatabase() {
 // --- USERS & PERMISSIONS ---
 const ACC = { data: null, edit: null };
 const ACC_TYPES = { local_user: 'Local user', local_group: 'Local group', ldap_user: 'AD / LDAP user', ldap_group: 'AD / LDAP group' };
-function lvlPill(r) { return `<span class="lvl lvl-${r}">${escapeHtml(({ none: 'No access', read: 'Read only', write: 'Write', owner: 'Owner' })[r] || r)}</span>`; }
+const ROLE_LABEL = { helpdesk: 'Helpdesk', system: 'System team', security: 'Security team', ciso: 'CISO' };
+function rolePills(list) { return (list || []).length ? list.map(r => `<span class="role-pill role-${r}">${escapeHtml(ROLE_LABEL[r] || r)}</span>`).join(' ') : '<span class="text-xs text-red-300">no role</span>'; }
+function roleChecks(id, list) { document.querySelectorAll(`#${id} input[type=checkbox]`).forEach(c => { c.checked = (list || []).includes(c.value); }); }
+function roleValues(id) { return [...document.querySelectorAll(`#${id} input[type=checkbox]:checked`)].map(c => c.value); }
 
 async function loadAccess() {
     const r = await getJSON('/api/access');
@@ -1446,25 +1532,25 @@ async function loadAccess() {
 
 function accRows() {
     const d = ACC.data, rows = [];
-    d.local_users.forEach(u => rows.push({ type: 'local_user', name: u.username, role: u.role,
+    d.local_users.forEach(u => rows.push({ type: 'local_user', name: u.username, roles: u.roles,
         extra: d.local_groups.filter(g => g.members.some(m => m.toLowerCase() === u.username.toLowerCase())).map(g => g.name).join(', ') || '—',
         sub: u.last_login ? 'last sign-in ' + formatILTime(u.last_login) : 'never signed in' }));
-    d.local_groups.forEach(g => rows.push({ type: 'local_group', name: g.name, role: g.role, extra: g.members.join(', ') || 'no members' }));
-    d.ldap_users.forEach(u => rows.push({ type: 'ldap_user', name: u.username, role: u.role, extra: '—' }));
-    d.ldap_groups.forEach(g => rows.push({ type: 'ldap_group', name: g.group, role: g.role, extra: 'members in the directory' }));
+    d.local_groups.forEach(g => rows.push({ type: 'local_group', name: g.name, roles: g.roles, extra: g.members.join(', ') || 'no members' }));
+    d.ldap_users.forEach(u => rows.push({ type: 'ldap_user', name: u.username, roles: u.roles, extra: '—' }));
+    d.ldap_groups.forEach(g => rows.push({ type: 'ldap_group', name: g.group, roles: g.roles, extra: 'members in the directory' }));
     return rows;
 }
 
 function renderAccess() {
     const d = ACC.data, rows = accRows();
-    $('accessRows').innerHTML = `<tr><td class="text-xs text-slate-400">Local user</td><td class="text-white">${escapeHtml(d.builtin_admin)} <span class="text-[11px] text-slate-500">built-in</span></td><td>${lvlPill('owner')}</td><td class="text-xs text-slate-500">always an owner</td><td></td></tr>`
+    $('accessRows').innerHTML = `<tr><td class="text-xs text-slate-400">Local user</td><td class="text-white">${escapeHtml(d.builtin_admin)} <span class="text-[11px] text-slate-500">built-in</span></td><td><span class="role-pill role-system">Administrator</span></td><td class="text-xs text-slate-500">sees and changes everything</td><td></td></tr>`
         + rows.map((x, i) => `<tr>
             <td class="text-xs text-slate-400 whitespace-nowrap">${ACC_TYPES[x.type]}</td>
             <td class="text-white break-all">${escapeHtml(x.name)}${x.sub ? `<span class="block text-[11px] text-slate-500">${escapeHtml(x.sub)}</span>` : ''}</td>
-            <td>${lvlPill(x.role)}</td>
+            <td><div class="flex flex-wrap gap-1">${rolePills(x.roles)}</div></td>
             <td class="text-xs text-slate-400 break-words">${escapeHtml(x.extra)}</td>
             <td class="text-right whitespace-nowrap"><button class="mark-btn" onclick="accessEdit(${i})">Edit</button> <button class="mark-btn" onclick="deleteAccessEntry(${i})">Remove</button></td></tr>`).join('');
-    $('accDefault').value = d.ldap_default_role;
+    roleChecks('accDefault', d.ldap_default_roles);
     $('accAllowed').textContent = d.allowed_group_dn || 'none set - every directory user passes';
     setChip('users', String(rows.length + 1));
 }
@@ -1477,13 +1563,13 @@ function accessEdit(i) {
     $('accType').disabled = !!x;
     $('accName').value = x ? x.name : '';
     $('accName').disabled = !!x;
-    $('accRole').value = x ? x.role : 'read';
+    roleChecks('accRoles', x ? x.roles : ['helpdesk']);
     $('accPass').value = '';
     $('accMsg').textContent = '';
     accessTypeChanged();
     $('accessForm').classList.remove('hidden');
     $('accessForm').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    (x ? $('accRole') : $('accName')).focus();
+    if (!x) $('accName').focus();
 }
 
 function accessTypeChanged() {
@@ -1492,15 +1578,15 @@ function accessTypeChanged() {
     document.querySelectorAll('#accessForm .acc-local').forEach(e => e.classList.toggle('hidden', !t.startsWith('local_')));
     $('accNameLabel').textContent = { local_user: 'User name', local_group: 'Group name', ldap_user: 'Directory user name', ldap_group: 'Directory group' }[t];
     $('accNameHint').textContent = { local_user: 'Signs in with "Local" on the login page.',
-        local_group: 'Its members get its level (or their own, whichever is higher).',
+        local_group: 'Its members get its roles, next to their own.',
         ldap_user: `As typed at sign-in - the LDAP "User Attribute" (e.g. sAMAccountName).`,
-        ldap_group: 'A full DN (CN=NetScaler-Read,OU=Groups,DC=corp,DC=example,DC=com) names exactly that group, nested membership included on AD; a bare name matches any group of that name.' }[t];
+        ldap_group: 'A full DN (CN=Helpdesk,OU=Groups,DC=corp,DC=example,DC=com) names exactly that group, nested membership included on AD; a bare name matches any group of that name.' }[t];
     $('accPassHint').textContent = x ? '(leave blank to keep)' : `(at least ${d.min_password} characters)`;
     if (t === 'local_user') {
         $('accPickLabel').textContent = 'Member of';
         $('accPick').innerHTML = d.local_groups.length ? d.local_groups.map(g => {
             const on = x && g.members.some(m => m.toLowerCase() === x.name.toLowerCase());
-            return `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" class="accPickBox accent-blue-500" value="${escapeHtml(g.name)}" ${on ? 'checked' : ''}> ${escapeHtml(g.name)} ${lvlPill(g.role)}</label>`;
+            return `<label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-slate-900 border border-slate-700 cursor-pointer"><input type="checkbox" class="accPickBox accent-blue-500" value="${escapeHtml(g.name)}" ${on ? 'checked' : ''}> ${escapeHtml(g.name)} ${rolePills(g.roles)}</label>`;
         }).join('') : '<span class="text-xs text-slate-500">No local groups yet.</span>';
     } else if (t === 'local_group') {
         $('accPickLabel').textContent = 'Members';
@@ -1514,7 +1600,7 @@ function accessTypeChanged() {
 
 async function saveAccessEntry() {
     const t = $('accType').value, picks = [...document.querySelectorAll('#accPick .accPickBox:checked')].map(c => c.value);
-    const body = { action: 'save', type: t, name: $('accName').value.trim(), role: $('accRole').value };
+    const body = { action: 'save', type: t, name: $('accName').value.trim(), roles: roleValues('accRoles') };
     if (t === 'local_user') { body.password = $('accPass').value; body.groups = picks; }
     if (t === 'local_group') body.members = picks;
     const r = await getJSON('/api/access', { method: 'POST', body: JSON.stringify(body) });
@@ -1532,8 +1618,48 @@ async function deleteAccessEntry(i) {
 }
 
 async function saveLdapDefault() {
-    const r = await getJSON('/api/access', { method: 'POST', body: JSON.stringify({ action: 'default', ldap_default_role: $('accDefault').value }) });
+    const r = await getJSON('/api/access', { method: 'POST', body: JSON.stringify({ action: 'default', ldap_default_roles: roleValues('accDefault') }) });
     $('accDefMsg').innerHTML = (r.ok && r.data.success) ? '<span class="text-green-400">✔ Saved</span>' : `<span class="text-red-400">✖ ${escapeHtml(r.data.error || 'Not saved')}</span>`;
+}
+
+// --- CITRIX DIRECTOR ---
+async function loadDirector() {
+    const r = await getJSON('/api/director');
+    if (!r.ok) return;
+    const d = r.data;
+    $('dirEnabled').checked = !!d.enabled;
+    $('dirMode').value = d.mode || 'onprem';
+    $('dirUrl').value = d.url || '';
+    $('dirUser').value = d.username || '';
+    $('dirPass').value = '';
+    $('dirPassHint').textContent = d.password_set ? '(a password is stored)' : '';
+    $('dirCustomer').value = d.customer_id || '';
+    $('dirClientId').value = d.client_id || '';
+    $('dirSecret').value = '';
+    $('dirSecretHint').textContent = d.client_secret_set ? '(a secret is stored)' : '';
+    $('dirVerify').checked = d.verify_tls !== false;
+    onDirMode();
+    setChip('director', d.enabled ? 'On' : 'Off', d.enabled ? 'on' : '');
+}
+function onDirMode() {
+    const cloud = $('dirMode').value === 'cloud';
+    document.querySelectorAll('#setpane-director .dir-onprem').forEach(e => e.classList.toggle('hidden', cloud));
+    document.querySelectorAll('#setpane-director .dir-cloud').forEach(e => e.classList.toggle('hidden', !cloud));
+}
+function dirPayload() {
+    return { enabled: $('dirEnabled').checked, mode: $('dirMode').value, url: $('dirUrl').value.trim(), username: $('dirUser').value.trim(),
+             password: $('dirPass').value, customer_id: $('dirCustomer').value.trim(), client_id: $('dirClientId').value.trim(),
+             client_secret: $('dirSecret').value, verify_tls: $('dirVerify').checked };
+}
+async function saveDirector() {
+    const r = await getJSON('/api/director', { method: 'POST', body: JSON.stringify(dirPayload()) });
+    $('dirMsg').innerHTML = (r.ok && r.data.success) ? '<span class="text-green-400">✔ Saved</span>' : `<span class="text-red-400">✖ ${escapeHtml(r.data.error || 'Not saved')}</span>`;
+    if (r.ok) loadDirector();
+}
+async function testDirector() {
+    $('dirMsg').innerHTML = '<span class="text-slate-400">Testing…</span>';
+    const r = await getJSON('/api/director/test', { method: 'POST', body: JSON.stringify(dirPayload()) });
+    $('dirMsg').innerHTML = (r.ok && r.data.success) ? `<span class="text-green-400">✔ ${escapeHtml(r.data.message)}</span>` : `<span class="text-red-400">✖ ${escapeHtml((r.data && (r.data.message || r.data.error)) || 'Failed')}</span>`;
 }
 
 // --- NETWORK & DNS ---
@@ -1834,7 +1960,8 @@ function pollUpgrade() {
 
 // --- TABS LOGIC ---
 function setActiveTab(name) {
-    if (state.mode === 'sdx' && NS_ONLY_TABS.includes(name)) name = 'overview';
+    if (!tabAllowed(name)) name = TAB_ORDER.find(tabAllowed) || name;
+    if (state.mode === 'sdx' && NS_ONLY_TABS.includes(name)) name = tabAllowed('overview') ? 'overview' : name;
     const panelName = (name === 'overview' && state.mode === 'sdx') ? 'sdx' : name;
     const panels = document.querySelectorAll('section.panel');
     panels.forEach(p => p.classList.add('hidden'));
@@ -2862,8 +2989,8 @@ const SEC_TITLES = { policies: 'Hardening policies', settings: 'Hardening settin
 SEC.view = (() => { try { return localStorage.getItem('nsd.secView') || 'policies'; } catch (e) { return 'policies'; } })();
 
 function setSecView(view, quiet) {
-    const views = ['policies', 'settings', 'platform', 'activity', 'tls', 'review'];
-    if (!views.includes(view)) view = 'policies';
+    const views = SEC_VIEW_ORDER.filter(viewAllowed);
+    if (!views.includes(view)) view = views[0] || 'policies';
     SEC.view = view;
     try { localStorage.setItem('nsd.secView', view); } catch (e) { /* storage blocked */ }
     document.querySelectorAll('#panel-security .sec-tab').forEach(b => {
@@ -2905,6 +3032,91 @@ async function copyText(id, btn) {
         const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); btn.textContent = 'Selected';
     }
     setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+}
+
+
+// ===================================================================== helpdesk: troubleshoot a user
+const TS = { data: null };
+const TS_ICON = { ok: '✓', warn: '!', bad: '✕', unknown: '?' };
+const SEG_COLOR = { home: '#f472b6', internet: '#60a5fa', dc: '#34d399', desktop: '#fbbf24' };
+
+async function tsLookup() {
+    const user = $('tsUser').value.trim();
+    if (!user) { $('tsUser').focus(); return; }
+    const btn = $('tsBtn'); btn.disabled = true; btn.textContent = 'Checking…';
+    $('tsOut').classList.remove('hidden');
+    $('tsOut').innerHTML = '<div class="text-slate-400 text-sm py-6 text-center">Asking the NetScaler, the directory and Director…</div>';
+    const r = await getJSON(`/api/troubleshoot/user?${qs({ user, node: state.node })}`);
+    btn.disabled = false; btn.textContent = 'Check';
+    if (!r.ok) { $('tsOut').innerHTML = `<div class="text-red-400 text-sm py-6 text-center">${escapeHtml(r.data.error || 'The check failed.')}</div>`; return; }
+    TS.data = r.data;
+    renderTs();
+}
+
+function tsNetwork(n) {
+    if (!n || !(n.segments || []).length) return n && n.verdict ? `<p class="text-xs text-slate-400 mt-2">${escapeHtml(n.verdict)}</p>` : '';
+    const total = n.segments.reduce((a, x) => a + x.ms, 0) || 1;
+    const icons = { home: '🏠', internet: '🌐', dc: '🏢', desktop: '🖥' };
+    return `<div class="mt-3">
+        <div class="flex h-7 rounded-lg overflow-hidden border border-slate-700">${n.segments.map(x => `<div title="${escapeHtml(x.label)}: ${x.ms} ms"
+            style="flex:${Math.max(x.ms, total * 0.06)};background:${SEG_COLOR[x.id]}${n.where === x.id ? '' : '55'}" class="flex items-center justify-center text-[11px] font-semibold ${n.where === x.id ? 'text-slate-900' : 'text-white'}">${x.ms} ms</div>`).join('')}</div>
+        <div class="grid gap-1 mt-2 text-[11px]" style="grid-template-columns:repeat(${n.segments.length},minmax(0,1fr))">${n.segments.map(x => `<div class="${n.where === x.id ? 'text-white font-semibold' : 'text-slate-400'}">${icons[x.id] || ''} ${escapeHtml(x.label)}</div>`).join('')}</div>
+      </div>`;
+}
+
+function renderTs() {
+    const d = TS.data;
+    const overall = { bad: ['Needs attention', 'ts-bad'], warn: ['Check the warnings', 'ts-warn'], unknown: ['Not enough data', 'ts-unknown'], ok: ['Looks fine', 'ts-ok'] }[d.status];
+    const initials = d.user.split(/[\\@ ._-]/).filter(Boolean).slice(-2).map(x => x[0].toUpperCase()).join('');
+    const locked = d.checks.some(c => (c.id === 'gw_lock') || (c.id === 'account' && /locked/i.test(c.summary)));
+    const notes = [d.ns_error, d.director_error && 'Director: ' + d.director_error,
+        !d.director_configured && 'Citrix Director is not connected - the desktop, logon time and network checks need it (Settings → Citrix Director).',
+        d.ad && d.ad.error && 'Directory: ' + d.ad.error].filter(Boolean);
+    const net = d.checks.find(c => c.id === 'network');
+    $('tsOut').innerHTML = `
+      <div class="flex flex-wrap items-center gap-4 mb-5">
+        <div class="w-12 h-12 rounded-full bg-slate-700 text-white font-bold flex items-center justify-center">${escapeHtml(initials || '?')}</div>
+        <div class="min-w-0">
+          <div class="text-lg text-white font-semibold truncate">${escapeHtml((d.ad && d.ad.display_name) || d.user)}</div>
+          <div class="text-xs text-slate-400">${escapeHtml(d.user)} · ${d.online ? '<span class="text-emerald-300">connected now</span>' : 'not connected now'}</div>
+        </div>
+        <span class="ts-ico ${overall[1]} !w-auto !h-auto !rounded-full px-3 py-1 text-xs">${overall[0]}</span>
+        <div class="ml-auto flex gap-2">
+          ${locked && d.can_unlock ? `<button type="button" onclick="tsUnlock()" class="bg-amber-600 hover:bg-amber-500 text-white text-sm px-4 py-2 rounded-lg font-medium">Unlock on the NetScaler</button>` : ''}
+          <button type="button" onclick="tsLookup()" class="bg-slate-700 hover:bg-slate-600 text-white text-sm px-4 py-2 rounded-lg border border-slate-600">Check again</button>
+        </div>
+      </div>
+      ${d.next_steps.length ? `<div class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 mb-5">
+        <div class="text-sm font-semibold text-amber-200 mb-2">What to do</div>
+        <ol class="list-decimal pl-5 space-y-1 text-sm text-slate-200">${d.next_steps.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ol></div>` : ''}
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        ${d.checks.filter(c => c.id !== 'network').map(c => `<div class="ts-tile ${c.status}">
+            <span class="ts-ico ts-${c.status}" aria-hidden="true">${TS_ICON[c.status]}</span>
+            <div class="min-w-0"><div class="text-sm text-white font-medium">${escapeHtml(c.title)}</div>
+              <div class="text-xs text-slate-300 mt-0.5 break-words">${escapeHtml(c.summary)}</div>
+              ${c.id === 'epa' && (c.detail.missing || []).length ? `<ul class="mt-1.5 text-xs text-red-200 list-disc pl-4">${c.detail.missing.map(m => `<li>${escapeHtml(m)}</li>`).join('')}</ul>` : ''}
+              ${c.id === 'logon' && (c.detail.steps || []).length ? `<div class="mt-1.5 text-[11px] text-slate-400">${c.detail.steps.map(([n, v]) => `${escapeHtml(n)} ${v}s`).join(' · ')}</div>` : ''}
+            </div></div>`).join('')}
+      </div>
+      ${net ? `<div class="ts-tile ${net.status} mt-3 block">
+          <div class="flex items-center gap-3"><span class="ts-ico ts-${net.status}" aria-hidden="true">${TS_ICON[net.status]}</span>
+            <div><div class="text-sm text-white font-medium">Network - where the delay is</div><div class="text-xs text-slate-300">${escapeHtml(net.summary)}</div></div></div>
+          ${tsNetwork(d.network)}
+        </div>` : ''}
+      ${d.sessions.length ? `<details class="mt-4"><summary class="text-xs text-sky-300 cursor-pointer select-none">Recent Gateway sessions (${d.sessions.length})</summary>
+        <div class="table-container mt-2"><table><thead><tr><th>Status</th><th>Type</th><th>From</th><th>Gateway</th><th>Start</th><th>End</th></tr></thead><tbody>
+        ${d.sessions.map(x => `<tr><td class="!py-2 text-xs">${escapeHtml(x.status || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.type || '')}</td><td class="!py-2 text-xs font-mono">${escapeHtml(x.ip || '')}</td>
+          <td class="!py-2 text-xs">${escapeHtml(x.gateway || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.start || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.end_reason || x.end || '')}</td></tr>`).join('')}
+        </tbody></table></div></details>` : ''}
+      ${notes.length ? `<div class="mt-4 text-[11px] text-slate-500 space-y-0.5">${notes.map(x => `<div>${escapeHtml(x)}</div>`).join('')}</div>` : ''}`;
+}
+
+async function tsUnlock() {
+    const d = TS.data;
+    if (!d || !confirm(`Unlock ${d.user} on the NetScaler?`)) return;
+    const r = await getJSON('/api/unlock-user', { method: 'POST', body: JSON.stringify({ node: state.node, username: d.user }) });
+    alert((r.ok && (r.data.success !== false)) ? `${d.user} is unlocked.` : (r.data.error || r.data.message || 'The unlock failed.'));
+    tsLookup();
 }
 
 // ===================================================================== TLS test
@@ -3055,8 +3267,8 @@ function tlsHead(t) {
         <button type="button" onclick="setTlsView('live')" ${t.live ? '' : 'disabled title="Add it to the live test first"'} class="px-3 py-1.5 ${TLS.view === 'live' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white disabled:opacity-40 disabled:hover:text-slate-300'}">Live test</button>
         <button type="button" onclick="setTlsView('config')" class="px-3 py-1.5 ${TLS.view === 'config' ? 'bg-blue-600 text-white' : 'text-slate-300 hover:text-white'}">Configuration</button></div>`;
     const pub = t.kind === 'gateway' ? '' : (t.published
-        ? `<button type="button" onclick="setPublished(false)" class="need-write text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white">Remove from the live test</button>`
-        : `<button type="button" onclick="setPublished(true)" class="need-write text-xs px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white border border-sky-600" title="For a server that is published to clients: the test connects to it like the Gateway test">Add to the live test (published)</button>`);
+        ? `<button type="button" onclick="setPublished(false)" class="act-tls text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300 hover:text-white">Remove from the live test</button>`
+        : `<button type="button" onclick="setPublished(true)" class="act-tls text-xs px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white border border-sky-600" title="For a server that is published to clients: the test connects to it like the Gateway test">Add to the live test (published)</button>`);
     let controls = '';
     if (TLS.view === 'live') {
         const ext = t.external;
@@ -3069,10 +3281,10 @@ function tlsHead(t) {
               <option value="vip" ${connect === 'vip' ? 'selected' : ''}>The virtual server address (${escapeHtml(t.ip)})</option>
               ${ext ? `<option value="external" ${connect === 'external' ? 'selected' : ''}>The external address (${escapeHtml(ext.ip)})</option>` : ''}
               <option value="dns" ${connect === 'dns' ? 'selected' : ''}>The host name&rsquo;s address (DNS)</option></select></div>
-          <button onclick="runTls()" ${run ? 'disabled' : ''} class="need-write bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2 rounded-lg font-medium">${run ? 'Testing… <span id="tlsElapsed"></span>' : (t.last ? 'Test again' : 'Run the test')}</button>
+          <button onclick="runTls()" ${run ? 'disabled' : ''} class="act-tls bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2 rounded-lg font-medium">${run ? 'Testing… <span id="tlsElapsed"></span>' : (t.last ? 'Test again' : 'Run the test')}</button>
           ${res ? '<button onclick="exportTls()" class="bg-red-700 hover:bg-red-600 text-white text-sm px-4 py-2 rounded-lg border border-red-600">PDF</button>' : ''}
         </div>
-        <details class="mt-3 need-write" ${ext ? '' : ''}>
+        <details class="mt-3 act-tls">
           <summary class="text-xs text-sky-300 cursor-pointer select-none">External address ${ext ? `<span class="text-slate-400">&mdash; ${escapeHtml(ext.host || '')} → <span class="font-mono">${escapeHtml(ext.ip)}</span></span>` : '<span class="text-slate-500">&mdash; like a DNS A record, so the test needs no DNS</span>'}</summary>
           <div class="flex flex-wrap items-end gap-2 mt-2 p-3 rounded-lg bg-slate-900/50 border border-slate-700/60">
             <div><label for="extHost" class="block text-[11px] text-slate-400 mb-1">Host name</label>
@@ -3391,7 +3603,7 @@ function revFinding(f, id, showApp) {
           <span class="text-white text-sm font-medium">${escapeHtml(f.title)}</span>
           ${showApp ? `<span class="text-[11px] text-slate-400 font-mono">${escapeHtml(f.app)}</span>${f.exposure === 'internet' ? '<span class="text-[10px] text-sky-300 border border-sky-500/30 rounded px-1">internet</span>' : ''}` : ''}
           <span class="text-[11px] text-slate-500">${escapeHtml(f.category)}</span>
-          <span class="ml-auto">${acc ? `<button class="mark-btn need-write" onclick="acceptFinding('${id}', false)">Undo accept</button>` : `<button class="mark-btn need-write" onclick="showAccept('${id}')">Accept risk</button>`}</span>
+          <span class="ml-auto">${acc ? `<button class="mark-btn act-review_mark" onclick="acceptFinding('${id}', false)">Undo accept</button>` : `<button class="mark-btn act-review_mark" onclick="showAccept('${id}')">Accept risk</button>`}</span>
         </div>
         ${f.detail ? `<div class="text-xs text-slate-400 mt-1 break-words">${escapeHtml(f.detail)}</div>` : ''}
         ${(f.evidence || []).length && f.rule.startsWith('checklist.') ? `<div class="text-[11px] text-slate-500 mt-1 break-words">${escapeHtml(f.evidence.join(' · '))}</div>` : ''}
@@ -3447,7 +3659,7 @@ function renderReviewApps() {
             <td class="text-white font-medium">${escapeHtml(a.name)}${a.behind && a.behind.length ? `<span class="block text-[11px] text-slate-500 font-normal">→ ${escapeHtml(a.behind.slice(0, 3).join(', '))}${a.behind.length > 3 ? ' …' : ''}</span>` : ''}</td>
             <td class="text-xs">${escapeHtml(KIND_LABEL[a.kind] || a.kind)}</td>
             <td class="font-mono text-xs text-blue-300">${escapeHtml(a.vip)}:${a.port} <span class="text-slate-500">${escapeHtml(a.protocol || '')}</span></td>
-            <td onclick="event.stopPropagation()"><select ${CAN_WRITE ? '' : 'disabled'} class="bg-slate-800 border border-slate-700 text-xs rounded-md py-1 px-1.5 ${a.exposure === 'internet' ? 'text-sky-300' : 'text-slate-300'}" onchange="setExposure('${escapeHtml(key)}', this.value)" aria-label="Exposure of ${escapeHtml(a.name)}">
+            <td onclick="event.stopPropagation()"><select ${CAN.review_mark ? '' : 'disabled'} class="bg-slate-800 border border-slate-700 text-xs rounded-md py-1 px-1.5 ${a.exposure === 'internet' ? 'text-sky-300' : 'text-slate-300'}" onchange="setExposure('${escapeHtml(key)}', this.value)" aria-label="Exposure of ${escapeHtml(a.name)}">
                 <option value="internet" ${a.exposure === 'internet' ? 'selected' : ''}>Internet-facing</option><option value="internal" ${a.exposure === 'internal' ? 'selected' : ''}>Internal</option>
                 ${a.exposure_set ? '<option value="">(guess again)</option>' : ''}</select>${a.exposure_set ? '' : '<span class="block text-[10px] text-slate-500">guessed</span>'}</td>
             <td>${tls}</td>
@@ -3809,6 +4021,12 @@ function secDone(c) { return c.mark?.state === 'done' || (c.status === 'configur
 
 async function loadSecurity(fresh) {
     setSecView(SEC.view, true);
+    if (!['policies', 'settings', 'platform'].some(viewAllowed)) {
+        if (SEC.view === 'tls' && TLS.for !== state.instance) loadTls();
+        if (SEC.view === 'review') loadReview(fresh);
+        if (viewAllowed('activity')) { loadSecActivity(); loadSecEvents(); }
+        return;
+    }
     if (SEC.view === 'tls' && TLS.for !== state.instance) loadTls();
     if (SEC.view === 'review') loadReview(fresh);
     const r = await getJSON(`/api/security/checklist?${qs({ node: state.node, fresh: fresh ? '1' : '' })}`);
@@ -3821,8 +4039,7 @@ async function loadSecurity(fresh) {
         if (!r.data.portal_vservers.includes(SEC.portal)) SEC.portal = r.data.portal_vservers[0] || '';
         renderChecklist();
     }
-    loadSecActivity();
-    loadSecEvents();
+    if (viewAllowed('activity')) { loadSecActivity(); loadSecEvents(); }
 }
 
 function renderChecklist() {
@@ -3862,8 +4079,8 @@ function secRow(c, i) {
         </div>
         <div class="flex items-center gap-2 shrink-0 ml-auto" onclick="event.stopPropagation()" onkeydown="event.stopPropagation()">
           <span class="badge ${st.badge}" title="Detected on the appliance">${st.label}</span>
-          <button class="mark-btn need-write ${mark === 'done' ? 'on-done' : ''}" aria-pressed="${mark === 'done'}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">Done</button>
-          <button class="mark-btn need-write ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" aria-pressed="${mark === 'irrelevant'}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">Not relevant</button>
+          <button class="mark-btn act-checklist_mark ${mark === 'done' ? 'on-done' : ''}" aria-pressed="${mark === 'done'}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">Done</button>
+          <button class="mark-btn act-checklist_mark ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" aria-pressed="${mark === 'irrelevant'}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">Not relevant</button>
         </div>
       </div>`;
 }
@@ -4007,8 +4224,8 @@ function openCheck(i) {
             </div>`).join('')}</div>
         </div>
         <div class="flex flex-wrap gap-2 pt-2 border-t border-slate-700">
-          <button class="mark-btn need-write ${mark === 'done' ? 'on-done' : ''}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">${mark === 'done' ? 'Marked done - undo' : 'Mark as done'}</button>
-          <button class="mark-btn need-write ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">${mark === 'irrelevant' ? 'Marked not relevant - undo' : 'Not relevant here'}</button>
+          <button class="mark-btn act-checklist_mark ${mark === 'done' ? 'on-done' : ''}" onclick="setMark(${i}, '${mark === 'done' ? '' : 'done'}')">${mark === 'done' ? 'Marked done - undo' : 'Mark as done'}</button>
+          <button class="mark-btn act-checklist_mark ${mark === 'irrelevant' ? 'on-irrelevant' : ''}" onclick="setMark(${i}, '${mark === 'irrelevant' ? '' : 'irrelevant'}')">${mark === 'irrelevant' ? 'Marked not relevant - undo' : 'Not relevant here'}</button>
         </div>`;
     $('secModal').classList.remove('hidden');
 }
@@ -4458,7 +4675,7 @@ function startAutoRefresh() {
         state.interval = setInterval(() => pollOnce('overview', () => loadOverview(true)), state.refreshMs);
     } else if (active === 'security') {
         // counters and charts only: the events table keeps what the user opened
-        state.interval = setInterval(() => pollOnce('security', () => loadSecActivity()), 30000);
+        if (viewAllowed('activity')) state.interval = setInterval(() => pollOnce('security', () => loadSecActivity()), 30000);
     } else if (active === 'wall') {
         // One pass hits every node of every instance - poll it less aggressively.
         state.interval = setInterval(() => pollOnce('wall', () => loadWall(true)), state.wallRefreshMs);
@@ -4504,6 +4721,7 @@ setInterval(() => { if (!document.hidden) loadDatabase(true); }, 60000);
     await fetchCaps();
     // With several deployments the wall is the useful landing view; with one it
     // would just be a single card, so go straight into it.
+    applyRoleView();
     setActiveTab(state.instances.length > 1 ? 'wall' : 'overview');
 })();
 </script>

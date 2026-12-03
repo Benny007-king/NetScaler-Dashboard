@@ -6,6 +6,45 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.30.0
+**Roles by team; a helpdesk user card with Citrix Director and EPA details**
+- **Four roles instead of levels**, each opening its own tabs (everyone switches
+  between instances):
+  - *Helpdesk* - Sessions (with the new user card) and Unlock User;
+  - *System team* - All Instances, Overview, Applications, Failover,
+    Certificates, the hardening checklist (policies, settings, management &
+    platform) - and the **Settings** (only the System team and the built-in admin);
+  - *Security team* - Sessions and the whole Security tab;
+  - *CISO* - the Security review only.
+  A user's own roles and their groups' add up. Every API call is checked against
+  the roles on the server; an API outside the table needs the System team. The
+  built-in admin sees and does everything, and has no password link in the
+  header (it is in Settings). Levels from 1.29.0 carry over: owner -> every
+  role, write -> Helpdesk + Security + CISO, read -> CISO. "Local Admin" on the
+  login page is now "Local account".
+- **Troubleshoot a user** (Sessions tab): type a user name and see, as ok /
+  warning / problem with what to tell the user: the AD account (locked,
+  disabled, password expired or about to), a NetScaler lockout (with an Unlock
+  button), the last sign-in and why it failed, the **device check (EPA)** - and
+  what the computer lacks - the Gateway session, the desktop (registered,
+  maintenance, faults), the Workspace app version, the logon time with its
+  slowest step, failed launches with their reason, and **where the network is
+  slow**: the user's home network / Wi-Fi, the internet path, the data centre or
+  the desktop itself - drawn as one bar. A short "What to do" list leads the card.
+- **Citrix Director** (Settings -> Citrix Director, on premises with NTLM or
+  Citrix Cloud with an API client): the Monitor Service OData API, read-only -
+  sessions, connections (logon steps, client version and LAN address), machines,
+  ICA round trip with WAN / data-centre latency, connection failures. The
+  dashboard adds its own ping to the user's public address (home router) and a
+  TCP check to the desktop, to split the delay between home and internet.
+- **EPA failures from the log**: client security / EPA failure lines (classic
+  CLISEC checks and nFactor EPA) become *Device check (EPA) failed* events, and
+  the expressions are put in plain words (antivirus with real-time protection,
+  firewall, disk encryption, Windows updates, domain membership, device
+  certificate, OS version, registry, process, file, service). The EPA checks
+  configured on the appliance (nFactor EPA actions, pre-authentication policies,
+  session-policy client security) fill in what a log line does not say.
+
 ## 1.29.0
 **Permission levels and accounts; DNS from the dashboard; a cleaner CISO report**
 - **Permission levels**: *Read only* (every tab and export, changes nothing),

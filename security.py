@@ -26,6 +26,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
+import epa
 import ha_events
 import security_catalog
 
@@ -971,9 +972,10 @@ KINDS = {
     "login": "Login", "login_attempt": "Login attempt",
     "vpn_login": "Gateway session start", "vpn_logout": "Gateway session end",
     "ica_start": "Application start", "ica_end": "Application end", "policy": "Policy log",
+    "epa_fail": "Device check (EPA) failed",
 }
 # Shown on the Security tab; the rest describe sessions and feed the Sessions tab.
-SECURITY_KINDS = ("waf", "bot", "brute_force", "cookie_hijack", "login_failed", "lockout")
+SECURITY_KINDS = ("waf", "bot", "brute_force", "cookie_hijack", "login_failed", "lockout", "epa_fail")
 SESSION_KINDS = ("vpn_login", "vpn_logout", "ica_start", "ica_end", "login", "login_attempt",
                  "login_failed", "lockout")
 
@@ -1194,6 +1196,13 @@ def parse_line(line, received=None):
                         message=msg[:1000], session="" if sess in ("-", "") else sess)
         else:
             base.update(kind="waf" if module == "APPFW" else "bot", etype=event, message=body.strip()[:1000])
+        return base
+    ep = epa.parse(module, event, body)
+    if ep:
+        fields = dict(base["fields"])
+        fields.update(ep.pop("fields", {}))
+        base.update(ep)
+        base["fields"] = fields
         return base
     if module in ("SSLVPN", "AAA", "AAATM"):
         sl = _session_line(event, body, received)

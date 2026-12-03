@@ -158,7 +158,7 @@ dash.save_nodes_config(cfg)
 iid = str(dash.get_instance(None)["id"])
 c = dash.app.test_client()
 with c.session_transaction() as s:
-    s.update(logged_in=True, user="admin", username="admin", role="owner", must_change_password=False, last_activity=time.time())
+    s.update(logged_in=True, user="admin", username="admin", roles=["helpdesk", "system", "security", "ciso"], must_change_password=False, last_activity=time.time())
 
 r = c.get("/api/security/checklist")
 j = r.get_json()
