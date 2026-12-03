@@ -157,13 +157,13 @@ iso = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 SKEY = "7f0c2b9e-1111-4222-8333-944455556666"
 ODATA = {
     "Users": [{"Id": 42, "UserName": "CORP\\dana", "Upn": "dana@corp.example.com", "FullName": "Dana Example"}],
-    "Sessions": [{"SessionKey": SKEY, "UserId": 42, "MachineId": "m-1", "ConnectionState": 5, "SessionType": 0, "CurrentConnectionId": 9,
+    "Sessions": [{"SessionKey": SKEY, "UserId": 42, "MachineId": "0a1b2c3d-4444-4555-8666-777788889999", "ConnectionState": 5, "SessionType": 0, "CurrentConnectionId": 9,
                   "StartDate": iso(NOW - datetime.timedelta(hours=1)), "EndDate": None}],
     "Connections": [{"Id": 9, "SessionKey": SKEY, "ClientName": "DANA-LAPTOP", "ClientAddress": "192.168.1.23",
                      "ClientVersion": "19.12.0.1", "ClientPlatform": "Windows",
                      "LogOnStartDate": iso(NOW - datetime.timedelta(minutes=61)), "BrokeringDate": iso(NOW - datetime.timedelta(minutes=61) + datetime.timedelta(seconds=3)),
                      "ProfileLoadStartDate": iso(NOW - datetime.timedelta(minutes=60)), "ProfileLoadEndDate": iso(NOW - datetime.timedelta(minutes=60) + datetime.timedelta(seconds=70))}],
-    "Machines": [{"Id": "m-1", "Name": "CORP\\VDA-07", "DnsName": "vda-07.corp.example.com", "IPAddress": "192.0.2.150",
+    "Machines": [{"Id": "0a1b2c3d-4444-4555-8666-777788889999", "Name": "CORP\\VDA-07", "DnsName": "vda-07.corp.example.com", "IPAddress": "192.0.2.150",
                   "CurrentRegistrationState": 1, "CurrentPowerState": 3, "IsInMaintenanceMode": False, "FaultState": 1}],
     "SessionMetrics": [{"SessionId": SKEY, "CollectedDate": iso(NOW - datetime.timedelta(minutes=i)), "IcaRttMS": 260,
                         "WanLatency": 210, "DcLatency": 4} for i in range(5)],

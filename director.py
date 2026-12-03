@@ -1,6 +1,7 @@
 """Citrix Director's data: the Monitor Service OData API (v4), read-only.
 
     on-premises   http(s)://<Delivery Controller>/Citrix/Monitor/OData/v4/Data   NTLM, DOMAIN\\user
+                  (or .../OData/v3/Data: the v3 service writes dates and ids its own way)
     Citrix Cloud  https://api.cloud.com/monitorodata                           API client id / secret
 
     d = Director(cfg); d.test(); d.user_report("dana")
@@ -10,8 +11,10 @@ Only GET requests are sent. Field names follow Citrix's Monitor Service schema
 """
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urljoin
 
 import requests
 
@@ -63,13 +66,20 @@ def _when(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+_MS_DATE = re.compile(r"^/Date\((-?\d+)(?:[+-]\d{4})?\)/$")
+
+
 def parse_time(v):
     if not v:
         return None
+    m = _MS_DATE.match(str(v))
+    if m:                                            # OData v3 verbose JSON: /Date(1733220000000)/
+        return datetime.fromtimestamp(int(m.group(1)) / 1000, timezone.utc)
     try:
-        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)     # the Monitor Service keeps UTC
 
 
 class DirectorError(Exception):
@@ -90,9 +100,30 @@ class Director:
             from requests_ntlm import HttpNtlmAuth
             s.auth = HttpNtlmAuth(self.cfg.get("username") or "", self.cfg.get("password") or "")
             self.base = str(self.cfg.get("url") or "").rstrip("/")
+            if re.search(r"/OData/v\d+$", self.base, re.I):     # as Get-MonitorServiceInstance prints it
+                self.base += "/Data"
         else:
             self.base = "https://api.cloud.com/monitorodata"
+        # OData v1-v3 (WCF Data Services) on an older or differently set up
+        # Controller; v4 everywhere else
+        m = re.search(r"/OData/v(\d+)(?:/|$)", self.base, re.I)
+        self.v3 = bool(m and int(m.group(1)) < 4)
+        if self.v3:
+            s.headers.update({"Accept": "application/json;odata=verbose", "MaxDataServiceVersion": "3.0",
+                              "DataServiceVersion": "1.0"})
         self.s = s
+
+    # literals in a $filter: v4 writes them bare, v3 typed
+    def when(self, dt: datetime) -> str:
+        if self.v3:
+            return "datetime'" + dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + "'"
+        return _when(dt)
+
+    def guid(self, v) -> str:
+        v = str(v)
+        if not re.fullmatch(r"[0-9A-Fa-f-]{36}", v):
+            raise DirectorError("Director returned an id that is not a GUID")
+        return f"guid'{v}'" if self.v3 else v
 
     # ---------------------------------------------------------- transport
     def _cloud_headers(self):
@@ -120,17 +151,38 @@ class Director:
             if r.status_code == 401:
                 raise DirectorError("Director refused the account (401) - check the user name (DOMAIN\\user) and password, "
                                     "and that it is a Citrix administrator (read-only is enough).")
+            if r.status_code == 404 and self.mode == "onprem":
+                raise DirectorError("Director answered 404 - no Monitor Service at this address. On the Controller, "
+                                    "Get-MonitorServiceInstance lists the OData addresses: use one with /Data at the end "
+                                    "(http://<controller>/Citrix/Monitor/OData/v4/Data, or v3), usually http, not https.")
             if r.status_code != 200:
                 raise DirectorError(f"Director answered HTTP {r.status_code} for {entity}")
             try:
                 j = r.json()
             except ValueError:
                 raise DirectorError("Director's answer is not JSON - is the URL the OData address (.../Citrix/Monitor/OData/v4/Data)?")
-            rows = j.get("value") if isinstance(j, dict) else None
-            if rows is None:
-                rows = [j] if isinstance(j, dict) else []
-            out.extend(x for x in rows if isinstance(x, dict))
-            url, params = (j.get("@odata.nextLink") or j.get("odata.nextLink")) if isinstance(j, dict) else None, None
+            nxt = None
+            if isinstance(j, dict) and isinstance(j.get("d"), (dict, list)):   # v3 verbose JSON
+                d = j["d"]
+                rows = d.get("results") if isinstance(d, dict) else d
+                nxt = d.get("__next") if isinstance(d, dict) else None
+                if isinstance(d, dict) and rows is None:
+                    rows = [d]
+            else:
+                rows = j.get("value") if isinstance(j, dict) else None
+                if rows is None:
+                    rows = [j] if isinstance(j, dict) else []
+                if isinstance(j, dict):
+                    nxt = j.get("@odata.nextLink") or j.get("odata.nextLink")
+            for x in rows or []:
+                if isinstance(x, dict):
+                    x.pop("__metadata", None)
+                    for k, v in list(x.items()):
+                        if isinstance(v, str) and v.startswith("/Date("):
+                            t = parse_time(v)
+                            x[k] = t.strftime("%Y-%m-%dT%H:%M:%SZ") if t else v
+                    out.append(x)
+            url, params = (urljoin(r.url, nxt) if nxt else None), None   # a next link may be relative
         return out[:max_rows]
 
     def test(self) -> tuple:
@@ -155,7 +207,7 @@ class Director:
     def user_report(self, name: str, hours=24) -> dict:
         """Sessions, connections, machines, latency samples and failures of one user."""
         now = datetime.now(timezone.utc)
-        since = _when(now - timedelta(hours=hours))
+        since = self.when(now - timedelta(hours=hours))
         u = self.find_user(name)
         if not u:
             return {"found": False}
@@ -175,7 +227,7 @@ class Director:
                     "type": "Desktop" if se.get("SessionType") == 0 else "Application"}
             cid = se.get("CurrentConnectionId")
             try:
-                conns = self.get("Connections", {"$filter": f"Id eq {cid}" if cid else f"SessionKey eq {key}",
+                conns = self.get("Connections", {"$filter": f"Id eq {cid}" if cid else f"SessionKey eq {self.guid(key)}",
                                                  "$orderby": "LogOnStartDate desc", "$top": "1"}, max_rows=1)
                 item["connection"] = conns[0] if conns else None
             except DirectorError as e:
@@ -183,14 +235,14 @@ class Director:
             mid = se.get("MachineId")
             if mid:
                 try:
-                    m = self.get("Machines", {"$filter": f"Id eq {mid}"}, max_rows=1)
+                    m = self.get("Machines", {"$filter": f"Id eq {self.guid(mid)}"}, max_rows=1)
                     item["machine"] = m[0] if m else None
                 except DirectorError as e:
                     errors["machines"] = str(e)
             if key and item["state"] in ("Active", "Connected", "Reconnecting"):
                 try:
                     item["metrics"] = self.get("SessionMetrics", {
-                        "$filter": f"SessionId eq {key} and CollectedDate gt {_when(now - timedelta(minutes=60))}",
+                        "$filter": f"SessionId eq {self.guid(key)} and CollectedDate gt {self.when(now - timedelta(minutes=60))}",
                         "$orderby": "CollectedDate desc", "$top": "30"}, max_rows=30)
                 except DirectorError as e:
                     errors["metrics"] = str(e)

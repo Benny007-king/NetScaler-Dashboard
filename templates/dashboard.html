@@ -401,7 +401,8 @@
               <select id="dirMode" onchange="onDirMode()" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm">
                 <option value="onprem">On premises &mdash; a Delivery Controller</option><option value="cloud">Citrix Cloud (DaaS)</option></select></div>
             <div class="dir-onprem md:col-span-2"><label for="dirUrl" class="block text-xs text-slate-400 mb-1">Monitor Service address</label>
-              <input id="dirUrl" type="text" spellcheck="false" placeholder="https://ddc01.corp.example.com/Citrix/Monitor/OData/v4/Data" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono"></div>
+              <input id="dirUrl" type="text" spellcheck="false" placeholder="http://ddc01.corp.example.com/Citrix/Monitor/OData/v4/Data" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono">
+              <p class="text-[11px] text-slate-500 mt-1">On the Controller, <span class="font-mono">Get-MonitorServiceInstance</span> lists it (InterfaceType OData). v4 or v3, ending in <span class="font-mono">/Data</span>; usually <span class="font-mono">http://</span> unless TLS was set up on the Controller.</p></div>
             <div class="dir-onprem"><label for="dirUser" class="block text-xs text-slate-400 mb-1">Account (DOMAIN\user)</label>
               <input id="dirUser" type="text" autocomplete="off" spellcheck="false" placeholder="CORP\svc-dashboard" class="w-full bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm"></div>
             <div class="dir-onprem"><label for="dirPass" class="block text-xs text-slate-400 mb-1">Password <span id="dirPassHint" class="text-slate-500"></span></label>

@@ -6,6 +6,16 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.31.1
+**Citrix Director through OData v3**
+- A Controller whose `Get-MonitorServiceInstance` lists only OData v1-v3 (no v4)
+  works now: give `http://<controller>/Citrix/Monitor/OData/v3/Data`. The v3
+  service's own way of writing things is handled - `guid'...'` and
+  `datetime'...'` in filters, verbose JSON, `/Date(...)/` times, paging links.
+- The address as `Get-MonitorServiceInstance` prints it (without `/Data`) is
+  accepted; a 404 says where to find the right address (usually `http://`, not
+  `https://`, unless TLS was set up on the Controller).
+
 ## 1.31.0
 **Sessions fixed; the exact reason a device check (EPA) failed; an app review**
 - **Fixed: new sessions were missing, and sessions lost their OS, user agent and
