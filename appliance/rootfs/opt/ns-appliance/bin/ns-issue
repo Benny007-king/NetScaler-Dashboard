@@ -9,6 +9,7 @@ OUT=/etc/issue.d/10-ns-address.issue
 render() {
   addrs=$(ip -4 -o addr show scope global up 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4}')
   mkdir -p "$(dirname "$OUT")"
+  tmp=$(mktemp "$OUT.XXXXXX") || return
   {
     if [ -n "$addrs" ]; then
       for a in $addrs; do echo "  Web interface :  https://$a/"; done
@@ -18,10 +19,15 @@ render() {
     fi
     echo "  Console login :  nsadmin"
     echo
-  } > "$OUT.tmp"
-  mv -f "$OUT.tmp" "$OUT"
+  } > "$tmp"
+  if cmp -s "$tmp" "$OUT"; then rm -f "$tmp"; return; fi
+  chmod 644 "$tmp"; mv -f "$tmp" "$OUT"
   agetty --reload 2>/dev/null || true      # redraw login screens nobody is typing at
 }
 
+# Listen first, then draw: an address that arrives between the first drawing and
+# the listener starting would otherwise never reach the screen. The slow re-check
+# covers anything the listener still misses; it redraws only when the text changes.
+ip -4 monitor address 2>/dev/null | while read -r _; do render; done &
 render
-ip -4 monitor address 2>/dev/null | while read -r _; do render; done
+while :; do sleep 15; render; done

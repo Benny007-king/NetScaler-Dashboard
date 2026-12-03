@@ -16,6 +16,11 @@ Each release is tagged in git as `vX.Y.Z`.
   accepted; a 404 says where to find the right address (usually `http://`, not
   `https://`, unless TLS was set up on the Controller).
 
+**Appliance**
+- The console login screen could keep saying "no network address yet" after the
+  appliance got its address, when the lease arrived just as the screen was first
+  drawn. It now listens before drawing and checks again every 15 seconds.
+
 ## 1.31.0
 **Sessions fixed; the exact reason a device check (EPA) failed; an app review**
 - **Fixed: new sessions were missing, and sessions lost their OS, user agent and
