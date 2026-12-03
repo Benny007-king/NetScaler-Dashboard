@@ -214,7 +214,6 @@ def build_apps(data: dict, exposure=None, scans=None, published=None) -> list:
     http_prof = {str(p.get("name")): p for p in data.get("http_profile") or []}
     svc = {str(s.get("name")): s for s in data.get("service") or []}
     sgs = {str(s.get("servicegroupname")): s for s in data.get("servicegroup") or []}
-    lb_by_name = {str(v.get("name")): v for v in data.get("lb") or []}
 
     def headers_for(name):
         out = set()
@@ -612,7 +611,7 @@ def fix(f, app) -> list:
                 f"{'set ssl vserver ' + n + '_SSL'} -ssl3 DISABLED -tls1 DISABLED -tls11 DISABLED -tls12 ENABLED -tls13 ENABLED",
                 f"# move the address over: disable {n}, give {n}_SSL its address, then remove {n}"]
     if r == "backend.old_tls":
-        return [f"set ssl service <service> -ssl3 DISABLED -tls1 DISABLED -tls11 DISABLED -tls12 ENABLED",
+        return ["set ssl service <service> -ssl3 DISABLED -tls1 DISABLED -tls11 DISABLED -tls12 ENABLED",
                 "set ssl serviceGroup <service group> -ssl3 DISABLED -tls1 DISABLED -tls11 DISABLED -tls12 ENABLED"]
     if r == "backend.plain":
         return ["add service <name>_SSL <server> SSL 443   # or set the service group's type to SSL"]

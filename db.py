@@ -1448,6 +1448,36 @@ def purge_types(types) -> int:
     return n
 
 
+
+def _reclassify(b: _Backend, kind: str, fn) -> int:
+    t = b.security
+    n = 0
+    with b.engine.begin() as c:
+        rows = list(c.execute(sa.select(t.c.id, t.c.node, t.c.ts_epoch, t.c.raw).where(t.c.kind == kind)))
+        for r in rows:
+            new = fn({"node": r.node, "ts": r.ts_epoch, "raw": r.raw or ""})
+            if not new:
+                continue
+            new = b.fit(t, {k: v for k, v in new.items() if k in _SEC_COLS and k not in ("instance", "ev_key")})
+            c.execute(sa.update(t).where(t.c.id == r.id).values(**new))
+            n += new.get("kind") != kind
+    return n
+
+
+def reclassify_security(kind: str, fn) -> int:
+    """Read stored events of one kind again: fn({node, ts, raw}) returns the new
+    column values, or None to leave the event as it is. Returns the events that
+    became another kind."""
+    with _write_lock:
+        n = _reclassify(_local, kind, fn)
+        ext = _ext
+        if ext is not None and _ext_up:
+            try:
+                n += _reclassify(ext, kind, fn)
+            except Exception as e:
+                _mark_down(e)
+    return n
+
 def stats() -> dict:
     out = {"db_file": DB_FILE, "db_size_bytes": os.path.getsize(DB_FILE) if os.path.exists(DB_FILE) else 0,
            "retention_days": RETENTION_DAYS}

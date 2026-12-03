@@ -1288,6 +1288,24 @@ def make_row(ev, instance, node):
     }
 
 
+
+def reparse_stored(row):
+    """A stored event read again from its raw line (db.reclassify_security): the
+    new column values. 1.30.0 stored some Gateway LOGIN / LOGOUT lines as EPA
+    failures; read again they are sessions once more."""
+    raw = str(row.get("raw") or "")
+    if not raw:
+        return None
+    ev = parse_line(raw, received=row.get("ts"))
+    if ev is None:
+        return {"kind": "other", "etype": "", "action": "", "username": "", "message": "", "detail": "{}"}
+    new = make_row(ev, "x", row.get("node"))
+    new.pop("instance", None)
+    new.pop("ev_key", None)
+    new.pop("node", None)
+    new["ts_epoch"] = float(row.get("ts") or new["ts_epoch"])
+    return new
+
 # ================================================================ syslog
 class _Receiver:
     def __init__(self):

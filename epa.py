@@ -5,6 +5,8 @@ a helpdesk can say to the user, and EPA failures found in the appliance's log.
                            pre-authentication policies, session-policy client security
     explain(expression)    ["an antivirus, with real-time protection on", ...]
     parse(module, event, body)   an EPA failure log line -> event fields, or None
+    attempts(events, logins)     the failures grouped per attempt (Case ID), with the
+                                 exact failed checks and, when known, the user
 """
 from __future__ import annotations
 
@@ -89,32 +91,176 @@ def checks(nitro) -> list:
 
 
 # --------------------------------------------------------------- log lines
-_FAIL = re.compile(r"\b(fail(ed|ure)?|denied|not\s+met|quarantin\w*|did\s+not\s+pass|unsuccessful)\b", re.I)
-_EPA = re.compile(r"\b(EPA|CLISEC\w*|CSEC\w*|client[\s_-]*security|end[\s-]?point\s+analysis|device\s+check|pre-?auth\w*\s+scan)\b", re.I)
-_USER = re.compile(r"\bUser(?:name)?\s*[:=]?\s+\"?([^\s\",|]+)", re.I)
-_IP = re.compile(r"\b(?:Client_ip|ClientIP|client\s+ip|Source)\s*[:=]?\s*(\d{1,3}(?:\.\d{1,3}){3})", re.I)
-_ANYIP = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
-_EXPR = re.compile(r'(?:Client_security_expression|expression|expr|csecexpr)\s*[:=]?\s*"((?:\\"|[^"])+)"', re.I)
-_EXPR2 = re.compile(r"((?:CLIENT\.[A-Z_.]+\([^)]*\)[^\"]*)|(?:sys\.client_expr\([^)]*\)))", re.I)
-_ACTION = re.compile(r"\b(?:EPA\s*action|epaaction|action|policy)\s*[:=]?\s*\"?([A-Za-z0-9_.-]{2,127})\"?", re.I)
+# With client security logging on (set vpn parameter -clientSecurityLog ON) the
+# Gateway writes, for every failed scan of a pre-/post-authentication EPA check:
+#
+#   SSLVPN CLISEC_EXP_EVAL ... : CaseID 38136: - Client IP <ip> - Vserver <ip:port>
+#       - Client security check <the expression> FAILED(3) on the client machine
+#   SSLVPN CLISEC_CHECK ... : CaseID: 38136 - Client IP <ip> - Vserver <ip:port>
+#       - Client_security_expression "<the expression>" - Client_security_check "Failed - User not allowed to login"
+#
+# The Case ID is what the user sees on the EPA error page. nFactor EPA adds lines
+# such as "ns_aaa_nfactor_epa_eval: Evaluation to deny, Reason:2" and "nFactor EPA:
+# Skip ... due to epa failed and quarantine group is configured". None of them name
+# the user: the scan runs before the sign-in (see attribute()).
+#
+# Only these lines are EPA events. A Gateway LOGIN / LOGOUT / ICA line is never one,
+# even when its group list holds a group called "EPA-Failed" or "Quarantine".
+_SESSION_EVENTS = re.compile(r"^(LOGIN|LOGOUT|ICASTART|ICAEND\w*|TCPCONNSTAT|UDPFLOWSTAT|HTTPREQUEST|"
+                             r"\w*RESOURCEACCESS\w*|REMOVE_SESSION\w*|CHANGEIP\w*|LOGIN_FAILED|\w*LOCK\w*)$", re.I)
+_FAILED = re.compile(r"\b(FAILED|FAIL|FAILURE|DENY|DENIED|QUARANTIN\w*|NOT\s+ALLOWED)\b", re.I)
+_PASSED = re.compile(r"\b(PASSED|SUCCESS(FUL)?|SUCCEEDED|ALLOW(ED)?)\b", re.I)
+_CASE = re.compile(r"\bCase\s*ID\s*:?\s*(\d+)", re.I)
+_CIP = re.compile(r"\bClient[\s_]*IP\s*:?\s*([0-9A-Fa-f:.]{3,45}[0-9A-Fa-f])", re.I)
+_VS = re.compile(r"\bVserver\s*:?\s*([0-9A-Fa-f:.\[\]]+:\d+|\S+)", re.I)
+_USER = re.compile(r"\bUser(?:name)?\s*:?\s+\"?([^\s\",|]+)\"?\s+-\s", re.I)     # "User dana - Client_ip ..."
+_SCAN = re.compile(r"Client\s+security\s+check\s+(?P<expr>.+?)\s+(?P<res>(?:FAILED|PASSED|SUCCESS\w*|ERROR)\s*(?:\(\s*-?\d+\s*\))?)"
+                   r"(?P<tail>\s+on\s+the\s+client\s+machine.*)?\s*$", re.I | re.S)
+_SUMMARY_EXPR = re.compile(r'Client_security_expression\s*:?\s*"((?:\\"|[^"])*)"', re.I)
+_SUMMARY_RES = re.compile(r'Client_security_check\s*:?\s*"((?:\\"|[^"])*)"', re.I)
+_ANY_EXPR = re.compile(r'(?:expression|expr|csecexpr)\s*[:=]?\s*"((?:\\"|[^"])+)"', re.I)
+_NF_REASON = re.compile(r"Reason\s*[:=]\s*(-?\d+)", re.I)
+_CODE = re.compile(r"\(\s*(-?\d+)\s*\)")
+
+
+def _clean_expr(text: str) -> str:
+    return str(text or "").replace('\\"', '"').strip().strip('"').strip()
 
 
 def parse(module: str, event: str, body: str):
-    """An EPA failure line (SSLVPN / AAA / AAATM / EPA modules) -> event fields, or None."""
-    text = f"{event} {body}"
-    if not (_EPA.search(text) and _FAIL.search(text)):
+    """An EPA failure line -> event fields, or None (a passed scan, or not an EPA line)."""
+    ev = str(event or "").upper()
+    mod = str(module or "").upper()
+    text = str(body or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] == '"':
+        text = text[1:-1].strip()
+    if _SESSION_EVENTS.match(ev):
         return None
-    if str(module).upper() not in ("SSLVPN", "AAA", "AAATM", "EPA", "VPN", "NSAAA") and "EPA" not in str(event).upper():
+    low = text.lower()
+    nfactor = "nfactor_epa" in low or "nfactor epa" in low or ("epa" in low and "quarantine group" in low)
+    if not (ev.startswith("CLISEC") or "EPA" in ev or "CSEC" in ev or nfactor):
         return None
-    user = _USER.search(body)
-    ip = _IP.search(body) or _ANYIP.search(body)
-    expr = _EXPR.search(body) or _EXPR2.search(body)
-    act = _ACTION.search(body)
-    expression = expr.group(1).replace('\\"', '"') if expr else ""
-    fields = {"expression": expression, "epa_action": act.group(1) if act else ""}
-    req = explain(expression)
+    if mod not in ("SSLVPN", "AAA", "AAATM", "EPA", "VPN", "NSAAA", "") and not nfactor:
+        return None
+    case = _CASE.search(text)
+    cip = _CIP.search(text)
+    vs = _VS.search(text)
+    user = _USER.search(text)
+    fields = {"case_id": case.group(1) if case else "", "vserver": vs.group(1).rstrip(",") if vs else ""}
+    scan = _SCAN.search(text)
+    if scan:                                                   # one scan (CLISEC_EXP_EVAL)
+        res = re.sub(r"\s+", "", scan.group("res")).upper()
+        if not res.startswith("FAIL") and not res.startswith("ERROR"):
+            return None
+        expr = _clean_expr(scan.group("expr"))
+        code = _CODE.search(res)
+        fields.update(expression=expr, result=res + ((" " + scan.group("tail").strip()) if scan.group("tail") else ""),
+                      result_code=code.group(1) if code else "", step="scan")
+        message = f"Failed check: {expr}" + (f" - {res}" if res else "")
+    elif _SUMMARY_RES.search(text) or _SUMMARY_EXPR.search(text):  # the outcome (CLISEC_CHECK)
+        r = _SUMMARY_RES.search(text)
+        res = _clean_expr(r.group(1)) if r else ""
+        if res and not _FAILED.search(res):
+            return None
+        if not res and not _FAILED.search(text):
+            return None
+        x = _SUMMARY_EXPR.search(text)
+        expr = _clean_expr(x.group(1)) if x else ""
+        fields.update(expression=expr, result=res or "Failed", step="outcome")
+        message = res or "Device check failed"
+    elif nfactor:                                              # nFactor EPA
+        if not _FAILED.search(text):
+            return None
+        reason = _NF_REASON.search(text)
+        fields.update(result=text[:300], result_code=reason.group(1) if reason else "", step="nfactor",
+                      quarantined="yes" if "quarantine" in low else "")
+        message = ("Device check failed - the user was put in the quarantine group" if "quarantine" in low
+                   else "Device check failed (nFactor EPA)" + (f", reason {reason.group(1)}" if reason else ""))
+    else:                                                      # another EPA event
+        if not _FAILED.search(text) or (_PASSED.search(text) and not _FAILED.search(text)):
+            return None
+        x = _ANY_EXPR.search(text)
+        expr = _clean_expr(x.group(1)) if x else ""
+        fields.update(expression=expr, result=text[:300], step="other")
+        message = text[:300]
+    req = explain(fields.get("expression", ""))
     if req:
         fields["requires"] = "; ".join(req)
-    return {"kind": "epa_fail", "etype": str(event or "EPA").upper()[:60],
-            "username": user.group(1).strip() if user else "", "client_ip": ip.group(1) if ip else "",
-            "action": "failed", "message": body.strip()[:1000], "fields": {k: v for k, v in fields.items() if v}}
+    return {"kind": "epa_fail", "etype": (ev or "EPA")[:60],
+            "username": user.group(1).strip() if user else "", "client_ip": cip.group(1) if cip else "",
+            "url": fields["vserver"], "session": fields["case_id"], "action": "failed",
+            "message": message[:1000], "fields": {k: v for k, v in fields.items() if v}}
+
+
+def attempts(events, logins=()) -> list:
+    """EPA failure events -> one entry per attempt (a Case ID, or one address within
+    a minute), newest first: {when, case_id, client_ip, vserver, user, user_from,
+    failed: [{expression, result, requires}], outcome, quarantined, lines}.
+
+    `logins` are sign-in events (with a user and an address) used to name the user
+    of an attempt that does not: the same address within an hour around it."""
+    groups = {}
+    for e in sorted((e for e in events if e.get("kind") == "epa_fail"), key=lambda e: e.get("ts") or 0):
+        f = e.get("fields") or e.get("detail") or {}
+        if isinstance(f, str):
+            f = {}
+        cid = f.get("case_id") or e.get("session") or ""
+        ip = e.get("client_ip") or ""
+        k = ("case", cid, e.get("node")) if cid else ("ip", ip, int((e.get("ts") or 0) // 60))
+        g = groups.setdefault(k, {"when": e.get("ts") or 0, "case_id": cid, "client_ip": ip, "vserver": f.get("vserver", ""),
+                                  "user": e.get("username") or "", "user_from": "log" if e.get("username") else "",
+                                  "failed": [], "outcome": "", "quarantined": False, "lines": []})
+        g["when"] = max(g["when"], e.get("ts") or 0)
+        g["client_ip"] = g["client_ip"] or ip
+        g["vserver"] = g["vserver"] or f.get("vserver", "")
+        if e.get("username") and not g["user"]:
+            g["user"], g["user_from"] = e["username"], "log"
+        step = f.get("step")
+        if step == "outcome":
+            g["outcome"] = f.get("result") or g["outcome"]
+        if f.get("quarantined"):
+            g["quarantined"] = True
+        if step in ("scan", "other", "nfactor") or (step == "outcome" and f.get("expression")):
+            item = {"expression": f.get("expression", ""), "result": f.get("result", ""),
+                    "requires": [x for x in str(f.get("requires") or "").split("; ") if x], "_from": step}
+            same = next((x for x in g["failed"] if x["expression"] and x["expression"] == item["expression"]), None)
+            if same:
+                if step == "scan":                 # the scan line says how it failed
+                    same["result"] = item["result"]
+            else:
+                g["failed"].append(item)
+        if len(g["lines"]) < 10 and e.get("raw"):
+            g["lines"].append(str(e["raw"])[:600])
+    out = list(groups.values())
+    for g in out:
+        # the scan lines name the checks that failed; the outcome line only repeats
+        # the whole policy expression - keep it only when no scan line was logged
+        if any(x["_from"] != "outcome" for x in g["failed"]):
+            g["failed"] = [x for x in g["failed"] if x["_from"] != "outcome"]
+        for x in g["failed"]:
+            x.pop("_from", None)
+    named = sorted((x for x in logins if x.get("username") and x.get("client_ip")), key=lambda x: x.get("ts") or 0)
+    for g in out:
+        if g["user"] or not g["client_ip"]:
+            continue
+        near = [x for x in named if x["client_ip"] == g["client_ip"] and abs((x.get("ts") or 0) - g["when"]) <= 3600]
+        if near:
+            best = min(near, key=lambda x: abs((x.get("ts") or 0) - g["when"]))
+            g["user"], g["user_from"] = best["username"], "address"
+    out.sort(key=lambda g: g["when"], reverse=True)
+    return out
+
+
+def logging_on(nitro):
+    """Whether the Gateway logs each failed EPA scan (vpn parameter clientSecurityLog):
+    True / False, or None when it cannot be read."""
+    try:
+        d = nitro._get("/config/vpnparameter", custom_timeout=5) or {}
+    except Exception:
+        return None
+    v = d.get("vpnparameter")
+    v = v[0] if isinstance(v, list) and v else v
+    if not isinstance(v, dict):
+        return None
+    val = str(v.get("clientsecuritylog") or "").upper()
+    return True if val == "ON" else False if val == "OFF" else None

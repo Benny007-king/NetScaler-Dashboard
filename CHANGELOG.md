@@ -6,6 +6,41 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.31.0
+**Sessions fixed; the exact reason a device check (EPA) failed; an app review**
+- **Fixed: new sessions were missing, and sessions lost their OS, user agent and
+  connection type.** 1.30.0 read a Gateway LOGIN / LOGOUT line as an EPA failure
+  whenever its group list held a group such as `EPA-Failed` or `Quarantine`; that
+  session's start, client type (ICA / clientless / full VPN) and user agent were
+  lost. Only the Gateway's real EPA lines are EPA events now, and every line
+  stored as one is read again on start-up: the missing sessions come back.
+- **The exact reason a device check failed**, from the Gateway's own log
+  (`set vpn parameter -clientSecurityLog ON`): each failed scan
+  (`CLISEC_EXP_EVAL`) with the check as configured and its result as logged
+  (e.g. `FAILED(3) on the client machine`), the Gateway's verdict
+  (`CLISEC_CHECK`, e.g. *Failed - User not allowed to login*), nFactor EPA denials
+  and quarantine - grouped per attempt by its **case ID**, with what the computer
+  needs in plain words. The Sessions tab lists each failed attempt as a *Device
+  check (EPA)* row; the user card shows the attempts with their log lines.
+- **The case ID from the EPA error page**: type it in *Troubleshoot a user*. The
+  EPA lines carry no user name (the check runs before the sign-in), so the user
+  is the one who signed in from the same address within an hour - and the card
+  says so. The card tells when the Gateway does not log failed checks at all.
+- **OS, client and user agent** are back on the user card (the Gateway tile and
+  the recent sessions), and a session the dashboard knows only from the
+  NetScaler gets them from its sign-in line up to 12 hours earlier, or from the
+  Gateway's own user agent. The connection type says **Workspace app** or **Web
+  browser** where the client is known (new filters too).
+- **Sessions recorded in the background** every minute (`SESSION_POLL_SECS`,
+  0 turns it off): a session that starts and ends while nobody has the Sessions
+  tab open is in the history, and the tab refreshes itself every 30 seconds
+  (not while a row is open). A session read through both nodes of a pair is
+  shown once.
+- **App review fixes**: the user card's *Unlock* went to the default instance
+  when several are configured; an AD account whose lockout had already expired
+  showed as locked; a password expiry given as a date was ignored; dead code
+  removed.
+
 ## 1.30.0
 **Roles by team; a helpdesk user card with Citrix Director and EPA details**
 - **Four roles instead of levels**, each opening its own tabs (everyone switches

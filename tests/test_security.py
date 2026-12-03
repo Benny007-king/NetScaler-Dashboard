@@ -250,7 +250,7 @@ if dana:
     check(dd.get("client_os") == "Windows 10/11" and dd.get("access_type") == "Client - Citrix Workspace App"
           and dd.get("gateway_fqdn") == "gw.example.com" and dd.get("aaa_session_id") == "7f3a",
           "OS, access type, Gateway FQDN and AAA session id from the login line", dd)
-    check(dd.get("gateway_session_id") == "41" and dd.get("client_type") == "ICA" and d["type"].startswith("Web / Workspace"),
+    check(dd.get("gateway_session_id") == "41" and dd.get("client_type") == "ICA" and d["type"] == "Workspace app (ICA proxy)",
           "Gateway session id and client type from the LOGIN line", (dd.get("gateway_session_id"), d["type"]))
     apps = dd.get("applications") or []
     check(apps and apps[0]["app"] == "Notepad++" and apps[0]["server"] == "VDA-01" and dd.get("resource") == "Notepad++",

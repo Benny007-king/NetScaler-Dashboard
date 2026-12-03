@@ -1083,7 +1083,7 @@ class NextGenAPI:
         return True
 
     def logout(self):
-        r = self.session.post(f"{self.base_url}/logout", timeout=self.timeout)
+        self.session.post(f"{self.base_url}/logout", timeout=self.timeout)
         return True
 
     def list_applications(self):
@@ -2192,10 +2192,13 @@ def ldap_account_status(username: str) -> dict:
         v = e.get(k)
         return v[0] if isinstance(v, list) and v else v
     uac = int(one('userAccountControl') or 0)
-    computed = int(one('msDS-User-Account-Control-Computed') or 0)
+    raw_computed = one('msDS-User-Account-Control-Computed')
+    computed = int(raw_computed or 0)
     lock = one('lockoutTime')
     locked = bool(computed & 0x10)
-    if not locked and lock:
+    # lockoutTime stays set after the lockout period has passed (until the next
+    # sign-in), so it decides only when the computed flags could not be read
+    if raw_computed is None and not locked and lock:
         try:
             locked = (lock.timestamp() if hasattr(lock, 'timestamp') else int(lock)) > 0
         except Exception:
@@ -2205,10 +2208,15 @@ def ldap_account_status(username: str) -> dict:
            'bad_password_count': int(one('badPwdCount') or 0)}
     exp = one('msDS-UserPasswordExpiryTimeComputed')
     try:
-        if exp is not None and int(exp) not in (0, 0x7FFFFFFFFFFFFFFF):
+        secs = None
+        if hasattr(exp, 'timestamp'):                 # ldap3 may hand it over as a date
+            if 1970 < exp.year < 9000:
+                secs = exp.timestamp()
+        elif exp is not None and int(exp) not in (0, 0x7FFFFFFFFFFFFFFF):
             secs = int(exp) / 10_000_000 - 11644473600
+        if secs is not None:
             out['password_days_left'] = int((secs - time.time()) // 86400)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError, OSError):
         pass
     return out
 
@@ -2228,6 +2236,29 @@ def api_troubleshoot_user():
         node, cfg = _sec_node(inst)
     except KeyError as e:
         return jsonify({'error': str(e)}), 400
+    # The EPA error page shows the user a case ID: typed here, it finds that attempt
+    # and - when the log ties it to a sign-in - the user.
+    case_att = None
+    if re.match(r'^\d{3,12}$', user):
+        try:
+            evs = db.get_security_events(instance=iid, since=time.time() - 7 * 86400, kinds=('epa_fail',), limit=5000)
+            mine = [e for e in evs if str(e.get('session') or (e.get('detail') or {}).get('case_id') or '') == user]
+            if mine:
+                ips = {e.get('client_ip') for e in mine if e.get('client_ip')}
+                named = [e for e in db.get_security_events(instance=iid, since=min(e['ts'] for e in mine) - 3600,
+                                                           until=max(e['ts'] for e in mine) + 3600,
+                                                           kinds=('vpn_login', 'login', 'login_attempt', 'login_failed'), limit=5000)
+                         if e.get('client_ip') in ips]
+                case_att = (epa.attempts(mine, named) or [None])[0]
+        except Exception as e:
+            logger.info(f"EPA case lookup failed: {e}")
+        if case_att and case_att.get('user'):
+            user = case_att['user']
+        elif case_att:
+            out = troubleshoot.build(f"Case ID {user}", [], [], [], [], {}, None, [], do_ping=False, epa_attempts=[case_att])
+            out.update(ns_error='', director_error='', director_configured=_director_ready(), ad={}, ldap_configured=ldap_enabled(),
+                       can_unlock=False, sessions=[], case_id=case_att.get('case_id', ''), case_only=True)
+            return jsonify(out)
     short = user.split('\\')[-1].split('@')[0].lower()
     same = lambda u: str(u or '').split('\\')[-1].split('@')[0].lower() == short
     since = time.time() - 86400
@@ -2248,7 +2279,7 @@ def api_troubleshoot_user():
         except Exception:
             aaa_locked = False
     try:
-        events = [e for e in db.get_security_events(instance=iid, since=since, kinds=security.SESSION_KINDS + ('epa_fail', 'lockout', 'login_failed'),
+        events = [e for e in db.get_security_events(instance=iid, since=since, kinds=security.SESSION_KINDS + ('lockout', 'login_failed'),
                                                     text=short, limit=500) if same(e.get('username'))]
         for e in events:
             if isinstance(e.get('detail'), str):
@@ -2279,18 +2310,38 @@ def api_troubleshoot_user():
                 _ts_cache[key] = report
             except Exception as e:
                 dir_error = str(e)[:200]
-    epa_checks = []
+    epa_checks, epa_logging = [], None
     if nitro is not None:
         try:
             epa_checks = epa.checks(nitro)
         except Exception:
             epa_checks = []
+        if epa_checks:
+            epa_logging = epa.logging_on(nitro)
+    # EPA lines carry no user name (the check runs before the sign-in): the user's
+    # attempts are those from the addresses the user signed in from this week.
+    attempts = []
+    try:
+        week = db.get_security_events(instance=iid, since=time.time() - 7 * 86400,
+                                      kinds=('vpn_login', 'login', 'login_attempt', 'login_failed', 'lockout'), text=short, limit=2000)
+        named = [e for e in week if same(e.get('username'))]
+        ips = {e.get('client_ip') for e in named if e.get('client_ip')}
+        ips |= {r.get('ip') for r in ns_live + history if r.get('ip') and r.get('ip') not in ('Unknown', '—')}
+        fails = [e for e in db.get_security_events(instance=iid, since=since, kinds=('epa_fail',), limit=5000)
+                 if same(e.get('username')) or (not e.get('username') and e.get('client_ip') in ips)]
+        attempts = [a for a in epa.attempts(fails, named) if not a.get('user') or same(a.get('user'))]
+    except Exception as e:
+        logger.info(f"EPA failures could not be read: {e}")
+    if case_att and not any(a.get('case_id') == case_att.get('case_id') for a in attempts):
+        attempts.insert(0, case_att)
     out = troubleshoot.build(user, [r for r in history if r.get('status') == 'Active'] or ns_live, ica, events, history,
-                             ad, report, epa_checks, do_ping=request.args.get('ping', '1') == '1')
+                             ad, report, epa_checks, do_ping=request.args.get('ping', '1') == '1',
+                             epa_attempts=attempts, epa_logging=epa_logging)
     out.update(ns_error=ns_error, director_error=dir_error, director_configured=_director_ready(),
                ad=ad, ldap_configured=ldap_enabled(), can_unlock=can('unlock'),
-               sessions=[{k: r.get(k) for k in ('type', 'status', 'ip', 'gateway', 'start', 'end', 'duration', 'end_reason')}
-                         for r in history[:5]])
+               sessions=[dict({k: r.get(k) for k in ('type', 'status', 'ip', 'gateway', 'start', 'end', 'duration', 'end_reason')},
+                              device=troubleshoot.device(r)) for r in history[:5]],
+               case_id=(case_att or {}).get('case_id', ''))
     return jsonify(out)
 
 # ======================================================================================
@@ -3533,11 +3584,13 @@ def _row_from_gateway_lines(rec, vmap, live_ok):
 
 def _apply_login_lines(r, logins, start, end):
     """OS, access type, Gateway FQDN and user agent from the checklist's login
-    audit lines of the same user and address."""
+    audit lines of the same user and address. A session whose start is only when
+    the dashboard first saw it (no LOGIN line) looks back up to 12 hours."""
     user, ip = str(r.get('user') or '').lower(), r.get('ip')
+    back = 600 if (r.get('detail') or {}).get('login_time') else 12 * 3600
     near = [e for e in logins if str(e.get('username') or '').lower() == user
             and (not ip or ip == 'Unknown' or not e.get('client_ip') or e['client_ip'] == ip)
-            and start - 600 <= e['ts'] <= (end or time.time()) + 60]
+            and start - back <= e['ts'] <= (end or time.time()) + 60]
     if not near:
         return
     e = near[-1]
@@ -3551,6 +3604,31 @@ def _apply_login_lines(r, logins, start, end):
     first = min(x['ts'] for x in near)
     if first < (r.get('_start_ts') or first + 1):
         r['_start_ts'] = first
+
+_UA_OS = (('Windows NT 10.0', 'Windows 10/11'), ('Windows NT 6.3', 'Windows 8.1'), ('Windows NT 6.1', 'Windows 7'),
+          ('Windows', 'Windows'), ('iPhone', 'iOS'), ('iPad', 'iPadOS'), ('Android', 'Android'), ('CrOS', 'ChromeOS'),
+          ('Mac OS', 'macOS'), ('Macintosh', 'macOS'), ('Linux', 'Linux'))
+_UA_WORKSPACE = ('CitrixReceiver', 'CitrixWorkspace', 'CWAWEBVIEW', 'Citrix Workspace', 'Receiver')
+
+def _fill_device(r):
+    """The OS and the client from the user agent when no login audit line gave
+    them, and the connection type made exact: Workspace app or a web browser."""
+    d = r.setdefault('detail', {})
+    ua = str(d.get('user_agent') or '')
+    if ua and d.get('client_os') in (None, '', '—', 'Unknown'):
+        d['client_os'] = next((name for key, name in _UA_OS if key in ua), d.get('client_os') or '—')
+    acc = str(d.get('access_type') or '')
+    if ua and acc in ('', '—'):
+        if any(k in ua for k in _UA_WORKSPACE):
+            acc = d['access_type'] = 'Client - Citrix Workspace App'
+        elif 'Mozilla' in ua:
+            acc = d['access_type'] = 'Browser'
+    t = str(r.get('type') or '')
+    if t.startswith('Web / Workspace') and acc:
+        if acc.lower().startswith('client'):
+            r['type'] = t.replace('Web / Workspace', 'Workspace app', 1)
+        elif acc.lower().startswith('browser'):
+            r['type'] = t.replace('Web / Workspace', 'Web browser', 1)
 
 def _apply_app_lines(r, apps, smap, start, end):
     """Published applications the user started during the session (ICASTART /
@@ -3623,6 +3701,15 @@ def _sessions_view(stored, events, vmap, smap, live_ok):
                 best = (k, a)
         return best[0] if best else None
 
+    newest = {}
+    for r in stored:
+        if r.get('status') in ('Failed', 'Locked'):
+            continue
+        k = str(r.get('session_id') or '')
+        if k and (k not in newest or (r.get('last_seen') or 0) > (newest[k].get('last_seen') or 0)):
+            newest[k] = r
+    stored = [r for r in stored if r.get('status') in ('Failed', 'Locked') or not r.get('session_id')
+              or newest.get(str(r.get('session_id'))) is r]
     for r in stored:
         r = dict(r)
         r['detail'] = dict(r.get('detail') or {})
@@ -3647,6 +3734,7 @@ def _sessions_view(stored, events, vmap, smap, live_ok):
         start = r.get('_start_ts') or now
         end = r.get('_end_ts')
         _apply_login_lines(r, logins, start, end)
+        _fill_device(r)
         _apply_app_lines(r, apps, smap, r.get('_start_ts') or start, end)
         start = r.get('_start_ts') or start
         r['start'] = _fmt_ts(start)
@@ -3678,6 +3766,23 @@ def _sessions_view(stored, events, vmap, smap, live_ok):
                                   sid=f"{e.get('username')}|{status}|{e['ts']}",
                                   extra={'failure_reason': (e.get('message') or '')[:200], 'source': 'Gateway log',
                                          'log_line': (e.get('raw') or '')[:400]}))
+    # failed device checks (EPA): one row per attempt, with what exactly failed
+    named = [e for e in events if e['kind'] in ('vpn_login', 'login', 'login_attempt', 'login_failed')]
+    for a in epa.attempts([e for e in events if e['kind'] == 'epa_fail'], named):
+        checks = [{'check': f.get('expression') or '—', 'result': f.get('result') or 'failed',
+                   'means': '; '.join(f.get('requires') or [])} for f in a['failed']]
+        reason = '; '.join(f"{c['check']}: {c['result']}" for c in checks if c['check'] != '—') or a.get('outcome') or 'Device check failed'
+        extra = {'kind': 'Device check (EPA)', 'failure_reason': reason[:300], 'source': 'Gateway log',
+                 'epa_case_id': a.get('case_id') or '—', 'epa_outcome': a.get('outcome') or '—', 'epa_checks': checks,
+                 'gateway_address': a.get('vserver') or '—', 'log_line': '\n'.join(a.get('lines') or [])[:1500]}
+        if a.get('quarantined'):
+            extra['epa_outcome'] = (a.get('outcome') + '; ' if a.get('outcome') else '') + 'put in the quarantine group'
+        if a.get('user_from') == 'address':
+            extra['note'] = ('The device check runs before the sign-in, so its log line has no user name: the user is the one '
+                             'who signed in from the same address within an hour.')
+        out.append(_synthetic_row(a.get('user') or '— (before sign-in)', 'Failed', when=_fmt_ts(a['when']),
+                                  ip=a.get('client_ip') or '—', conn_type='Device check (EPA)',
+                                  sid=f"epa|{a.get('case_id') or a.get('client_ip')}|{a['when']}", extra=extra))
     for r in out:
         for k in ('_start_ts', '_end_ts', 'first_seen', 'last_seen'):
             r.pop(k, None)
@@ -3784,12 +3889,10 @@ def _locked_and_failed_rows(nitro):
         pass
     return rows
 
-@app.route('/api/user-sessions')
-@login_required
-def api_user_sessions():
-    inst = request.args.get('instance')
+def _record_live_sessions(inst, node_req='primary'):
+    """Read the live sessions (the asked node, else the other one) and the failed /
+    locked sign-ins, and store them. Returns (live rows, extra rows, live_ok)."""
     instance_id = str(get_instance(inst).get('id'))
-    node_req = request.args.get('node', 'primary')
     other_node = 'secondary' if node_req == 'primary' else 'primary'
     live, used_node, live_ok = [], None, False
 
@@ -3817,12 +3920,47 @@ def api_user_sessions():
             extra_rows = _audit_failed_locked_rows(nit) + _locked_and_failed_rows(nit)
         except Exception:
             pass
-
     try:
         db.upsert_sessions(node_req, live + extra_rows, instance=instance_id)
+    except Exception as e:
+        logger.warning(f"Sessions could not be stored: {e}")
+    return live, extra_rows, live_ok
+
+def start_session_recorder():
+    """Record every instance's live sessions in the background, so a session that
+    starts and ends while nobody has the Sessions tab open is still in the history
+    (and an active one stays 'Active')."""
+    interval = _int(os.getenv('SESSION_POLL_SECS', '60'), 60)
+    if interval <= 0:
+        return
+
+    def _loop():
+        while True:
+            time.sleep(interval)
+            if app.config.get('TESTING'):
+                continue
+            for inst in get_instances():
+                if str(inst.get('mode')) == 'sdx':
+                    continue
+                try:
+                    _record_live_sessions(str(inst.get('id')), 'primary')
+                except Exception as e:
+                    logger.info(f"Background session read failed for {inst.get('name') or inst.get('id')}: {str(e)[:160]}")
+
+    threading.Thread(target=_loop, name='session-recorder', daemon=True).start()
+    logger.info(f"Sessions recorded every {interval}s")
+
+@app.route('/api/user-sessions')
+@login_required
+def api_user_sessions():
+    inst = request.args.get('instance')
+    instance_id = str(get_instance(inst).get('id'))
+    live, extra_rows, live_ok = _record_live_sessions(inst, request.args.get('node', 'primary'))
+
+    try:
         stored = db.get_sessions(days=db.RETENTION_DAYS, instance=instance_id)
         events = db.get_security_events(instance=instance_id, since=time.time() - db.RETENTION_DAYS * 86400,
-                                        kinds=security.SESSION_KINDS, limit=20000)
+                                        kinds=security.SESSION_KINDS + ('epa_fail',), limit=20000)
         vmap, smap = _cached_vserver_map(instance_id)
         return jsonify({'sessions': _sessions_view(stored, events, vmap, smap, live_ok),
                         'source': 'history', 'retention_days': db.RETENTION_DAYS,
@@ -3989,7 +4127,7 @@ def _explain_failovers(instance_id, events):
 @login_required
 def api_unlock_user():
     body = request.get_json(force=True, silent=True) or {}
-    inst = body.get('instance')
+    inst = body.get('instance') or request.args.get('instance')
     node_val = body.get('node') or 'primary'
     username_val = body.get('username') or ''
     if not isinstance(node_val, str) or not isinstance(username_val, str):
@@ -4647,9 +4785,15 @@ try:
     db.init_db()
     # Older builds stored management sessions/logins; the Sessions tab is AAA-only.
     db.purge_types(('Management', 'Mgmt login', 'Mgmt lockout'))
+    # 1.30.0 took Gateway LOGIN / LOGOUT lines that mention a group such as
+    # "EPA-Failed" for EPA failures: read every stored EPA event again.
+    _fixed = db.reclassify_security('epa_fail', security.reparse_stored)
+    if _fixed:
+        logger.info(f"{_fixed} stored line(s) taken for device-check (EPA) failures are session lines again")
     db.migrate_json_failover(FAILOVER_HISTORY_FILE)
     db.start_retention_thread()
     start_api_detect_thread()
+    start_session_recorder()
 except Exception as e:
     logger.error(f"History DB init failed: {e}")
 

@@ -5,7 +5,8 @@ The data comes in from app.py (NetScaler sessions and log events, the AD
 account, Director, the EPA checks configured); this module only reads it and
 measures the network path to the user.
 
-    build(user, ns_sessions, ica, events, history, ad, director_report, epa_checks, ping=True) -> dict
+    build(user, ns_sessions, ica, events, history, ad, director_report, epa_checks, ping=True,
+          epa_attempts=epa.attempts(...), epa_logging=epa.logging_on(nitro)) -> dict
 """
 from __future__ import annotations
 
@@ -154,7 +155,17 @@ ADVICE = {
 }
 
 
-def build(user, ns_sessions, ica, events, history, ad, report, epa_checks, do_ping=True) -> dict:
+def device(s) -> dict:
+    """What the user connects with, from a Sessions row: connection type, the
+    operating system, Workspace app or browser, and the user agent."""
+    dt = (s or {}).get("detail") or {}
+    out = {"connection": s.get("type") or "", "os": dt.get("client_os") or "", "access": dt.get("access_type") or "",
+           "client_type": dt.get("client_type") or "", "user_agent": dt.get("user_agent") or ""}
+    return {k: v for k, v in out.items() if v and v != "—"}
+
+
+def build(user, ns_sessions, ica, events, history, ad, report, epa_checks, do_ping=True, epa_attempts=None,
+          epa_logging=None) -> dict:
     now = time.time()
     checks = []
     tell = []
@@ -195,24 +206,38 @@ def build(user, ns_sessions, ica, events, history, ad, report, epa_checks, do_pi
         checks.append(check("signin", "Sign-in", "ok", "Signed in - the user has a Gateway session now."))
     else:
         checks.append(check("signin", "Sign-in", "unknown", "No sign-in seen in the last 24 hours."))
-    # ---- device check (EPA)
-    epa_fails = [e for e in events if e.get("kind") == "epa_fail"]
-    if epa_fails:
-        e = epa_fails[0]
-        f = e.get("fields") or {}
-        req = [x for x in str(f.get("requires") or "").split("; ") if x]
-        if not req and f.get("epa_action"):
-            req = next((c["requires"] for c in epa_checks if c["name"] == f["epa_action"]), [])
-        if not req:
-            req = sorted({r for c in epa_checks for r in c.get("requires", [])})
-        checks.append(check("epa", "Device check", "bad",
-                            "The computer did not pass the security check" + (f" ({f.get('epa_action')})" if f.get("epa_action") else "") + ".",
-                            "The computer needs: " + "; ".join(req) + "." if req else "Ask the user to run the Citrix EPA plug-in again; escalate with the time.",
-                            {"missing": req, "expression": f.get("expression", ""), "when": e.get("ts")}))
+    # ---- device check (EPA): the Gateway's own failure lines, exactly as logged
+    att = list(epa_attempts or [])
+    if att:
+        a = att[0]
+        missing = []
+        for f in a["failed"]:
+            for r in f.get("requires") or []:
+                if r not in missing:
+                    missing.append(r)
+        failed = [f"{f['expression'] or 'a check'}: {f['result'] or 'failed'}" for f in a["failed"]] or [a.get("outcome") or "failed"]
+        passed_after = last_ok and last_ok > a["when"]
+        n = len(a["failed"])
+        what = ("The computer failed the device check" + (f" (case ID {a['case_id']})" if a.get("case_id") else "") +
+                (f": {n} checks failed." if n > 1 else f": {failed[0][:300]}."))
+        if a.get("quarantined"):
+            what += " The user was put in the quarantine group."
+        if passed_after:
+            checks.append(check("epa", "Device check", "warn", what + " A later sign-in succeeded.", "",
+                                {"missing": missing, "attempts": att[:5], "case_id": a.get("case_id"), "when": a.get("when")}))
+        else:
+            checks.append(check("epa", "Device check", "bad", what,
+                                ("Tell the user what the computer lacks: " + "; ".join(missing) + ". Then sign in again.") if missing else
+                                "Tell the user exactly what failed (above); if it is not clear, escalate with the case ID.",
+                                {"missing": missing, "attempts": att[:5], "case_id": a.get("case_id"), "when": a.get("when")}))
     elif epa_checks:
+        note = ""
+        if epa_logging is False:
+            note = ("The Gateway does not log failed device checks - ask the NetScaler team to run "
+                    "'set vpn parameter -clientSecurityLog ON' so the exact reason shows here.")
         checks.append(check("epa", "Device check", "ok" if logins else "unknown",
-                            "No failed device check in the last 24 hours." if logins else "No device check result seen.",
-                            detail={"requires": sorted({r for c in epa_checks for r in c.get("requires", [])})}))
+                            "No failed device check logged in the last 24 hours." if logins else "No device check result seen.",
+                            detail={"requires": sorted({r for c in epa_checks for r in c.get("requires", [])}), "note": note}))
     # ---- Gateway session
     if ns_sessions:
         s = ns_sessions[0]
@@ -220,13 +245,14 @@ def build(user, ns_sessions, ica, events, history, ad, report, epa_checks, do_pi
         what = ", ".join(x for x in (dt.get("access_type") or dt.get("client_type") or s.get("type") or "",
                                      dt.get("client_os") or "") if x and x != "—")
         checks.append(check("gateway", "Gateway session", "ok", f"Connected through the Gateway{(' - ' + what) if what else ''}.",
-                            detail={"public_ip": s.get("ip"), "gateway": s.get("gateway"), "since": s.get("start")}))
+                            detail={"public_ip": s.get("ip"), "gateway": s.get("gateway"), "since": s.get("start"),
+                                    "device": device(s)}))
     else:
         last = history[0] if history else None
         if last:
             reason = last.get("end_reason") or (last.get("detail") or {}).get("end_reason") or ""
             checks.append(check("gateway", "Gateway session", "warn", "Not connected now" + (f" - the last session ended: {reason}" if reason else "") + ".",
-                                "Ask the user to sign in again." if reason else ""))
+                                "Ask the user to sign in again." if reason else "", {"device": device(last)}))
         else:
             checks.append(check("gateway", "Gateway session", "unknown", "No Gateway session now or in the last 24 hours."))
     # ---- Director: desktop, logon, failures, network

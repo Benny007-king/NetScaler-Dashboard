@@ -743,10 +743,10 @@
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 class="text-lg font-semibold text-white">Troubleshoot a user</h2>
-          <p class="text-xs text-slate-400 mt-1">Type the user name: account, sign-in, device check, Gateway, desktop, logon time and network &mdash; and what to tell the user.</p>
+          <p class="text-xs text-slate-400 mt-1">Type the user name (or the case ID from the device-check error page): account, sign-in, device check, Gateway, desktop, logon time and network &mdash; and what to tell the user.</p>
         </div>
         <form class="flex gap-2" onsubmit="event.preventDefault(); tsLookup();">
-          <input id="tsUser" type="search" autocomplete="off" spellcheck="false" placeholder="user name" aria-label="User name" class="bg-slate-800 border border-slate-700 text-white text-sm rounded-lg py-2.5 px-3 w-64">
+          <input id="tsUser" type="search" autocomplete="off" spellcheck="false" placeholder="user name or EPA case ID" aria-label="User name or EPA case ID" class="bg-slate-800 border border-slate-700 text-white text-sm rounded-lg py-2.5 px-3 w-64">
           <button type="submit" id="tsBtn" class="bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm px-5 py-2.5 rounded-lg font-medium">Check</button>
         </form>
       </div>
@@ -774,7 +774,7 @@
         </div>
         <div class="grid gap-1">
             <label class="text-xs text-slate-400 ml-1">Type</label>
-            <select id="sessType" class="bg-slate-800 border border-slate-700 text-white text-sm rounded-lg py-2 px-3"><option value="">All</option><option value="workspace">Web / Workspace</option><option value="clientless">Clientless VPN</option><option value="full tunnel">VPN (Full Tunnel)</option><option value="aaa">Web (AAA)</option></select>
+            <select id="sessType" class="bg-slate-800 border border-slate-700 text-white text-sm rounded-lg py-2 px-3"><option value="">All</option><option value="workspace">Workspace app</option><option value="browser">Web browser</option><option value="clientless">Clientless VPN</option><option value="full tunnel">VPN (Full Tunnel)</option><option value="aaa">Web (AAA)</option><option value="epa">Device check (EPA)</option></select>
         </div>
         <div class="grid gap-1">
             <label class="text-xs text-slate-400 ml-1">Status</label>
@@ -2762,9 +2762,11 @@ function exportFailover(kind) {
     doc.save(name + '.pdf');
 }
 
-async function loadSessions() {
+async function loadSessions(background) {
     const p = { node: state.node };
-    const r = await getJSON(`/api/user-sessions?${qs(p)}`);
+    // a background refresh does not count as the user being active (idle timeout)
+    const r = await getJSON(`/api/user-sessions?${qs(p)}`, background ? { headers: { 'X-Idle-Refresh': '1' } } : undefined);
+    if (background && !r.ok) return;              // keep what is shown
     const arr = r.ok ? (r.data.sessions || []) : [];
     
     const fromTime = $('sessFrom').value ? new Date($('sessFrom').value).getTime() : 0;
@@ -2830,7 +2832,8 @@ const SESS_FIELDS = [
     ['gateway_session_id', 'Gateway session ID'], ['aaa_session_id', 'AAA session ID'],
     ['connections', 'Open connections'], ['tcp_connections', 'TCP connections (session)'],
     ['http_resources', 'Web resources opened'], ['bytes_sent', 'Bytes sent'], ['bytes_received', 'Bytes received'],
-    ['failure_reason', 'Failure reason'], ['source', 'Recorded from'],
+    ['failure_reason', 'Failure reason'], ['epa_case_id', 'EPA case ID'], ['epa_outcome', 'Device check result'],
+    ['source', 'Recorded from'],
 ];
 
 async function toggleSession(i) {
@@ -2850,8 +2853,15 @@ async function toggleSession(i) {
     if (!cells.length) cells = [cell('Source IP', s.ip)];
     let html = `<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-3">${cells.join('')}
         ${shown(d.user_agent) ? cell('User agent', d.user_agent, true) : ''}
-        ${shown(d.log_line) ? cell('Log line', d.log_line, true) : ''}
+        ${shown(d.log_line) ? `<div class="col-span-2 md:col-span-4"><div class="text-[10px] uppercase tracking-wider text-slate-500">Log line${String(d.log_line).includes('\n') ? 's' : ''}</div><div class="text-xs text-slate-300 font-mono whitespace-pre-wrap break-all">${escapeHtml(d.log_line)}</div></div>` : ''}
         ${shown(d.note) ? `<div class="col-span-2 md:col-span-4 text-xs text-amber-300">${escapeHtml(d.note)}</div>` : ''}</div>`;
+    const epaChecks = Array.isArray(d.epa_checks) ? d.epa_checks : [];
+    if (epaChecks.length) {
+        html += `<div class="text-slate-400 mb-1 mt-3 text-xs font-semibold">What the device check found</div>
+        <table class="w-full text-xs mb-3"><thead><tr><th>Check (as configured)</th><th>Result (as logged)</th><th>What the computer needs</th></tr></thead><tbody>
+        ${epaChecks.map(c => `<tr><td class="font-mono text-white break-all">${escapeHtml(c.check)}</td><td class="text-red-300 whitespace-nowrap">${escapeHtml(c.result)}</td><td>${escapeHtml(c.means || '—')}</td></tr>`).join('')}
+        </tbody></table>`;
+    }
     const apps = Array.isArray(d.applications) ? d.applications : [];
     if (apps.length) {
         html += `<div class="text-slate-400 mb-1 mt-3 text-xs font-semibold">Applications in this session</div>
@@ -3064,6 +3074,34 @@ function tsNetwork(n) {
       </div>`;
 }
 
+// The device check tile: every failed attempt, the checks exactly as the Gateway
+// logged them, and what each means in plain words.
+function tsEpa(c) {
+    const det = c.detail || {};
+    const att = det.attempts || [];
+    if (!att.length) {
+        const req = det.requires || [];
+        return (req.length ? `<div class="mt-1.5 text-[11px] text-slate-400">Checks: ${escapeHtml(req.join('; '))}</div>` : '')
+            + (det.note ? `<div class="mt-1.5 text-[11px] text-amber-300">${escapeHtml(det.note)}</div>` : '');
+    }
+    return att.slice(0, 3).map((a, i) => `<div class="mt-2 ${i ? 'pt-2 border-t border-slate-700/60' : ''}">
+        <div class="text-[11px] text-slate-400">${escapeHtml(failEpochTime(a.when))}${a.case_id ? ' · case ID <span class="font-mono text-slate-200">' + escapeHtml(a.case_id) + '</span>' : ''}${a.client_ip ? ' · from ' + escapeHtml(a.client_ip) : ''}${a.user_from === 'address' ? ' · user found by address' : ''}</div>
+        <ul class="mt-1 space-y-1 text-xs">${(a.failed.length ? a.failed : [{ expression: '', result: a.outcome || 'failed', requires: [] }]).map(f => `<li>
+            ${f.expression ? `<span class="font-mono text-slate-200 break-all">${escapeHtml(f.expression)}</span> &rarr; ` : ''}<span class="text-red-300">${escapeHtml(f.result || 'failed')}</span>
+            ${(f.requires || []).length ? `<div class="text-red-200/90">needs ${escapeHtml(f.requires.join('; '))}</div>` : ''}</li>`).join('')}</ul>
+        ${a.outcome && a.failed.length ? `<div class="text-[11px] text-slate-400 mt-1">Gateway: ${escapeHtml(a.outcome)}</div>` : ''}
+        ${(a.lines || []).length ? `<details class="mt-1"><summary class="text-[11px] text-sky-300 cursor-pointer select-none">Log lines</summary><pre class="text-[10px] text-slate-400 whitespace-pre-wrap break-all mt-1">${escapeHtml(a.lines.join('\n'))}</pre></details>` : ''}
+      </div>`).join('');
+}
+
+function tsDevice(dv) {
+    dv = dv || {};
+    const parts = [['Connection', dv.connection], ['OS', dv.os], ['Client', dv.access || dv.client_type]].filter(x => x[1]);
+    if (!parts.length && !dv.user_agent) return '';
+    return `<div class="mt-1.5 text-[11px] text-slate-400 space-y-0.5">${parts.map(([k, v]) => `<div><span class="text-slate-500">${k}:</span> <span class="text-slate-200">${escapeHtml(v)}</span></div>`).join('')}
+        ${dv.user_agent ? `<div class="break-all"><span class="text-slate-500">User agent:</span> ${escapeHtml(dv.user_agent)}</div>` : ''}</div>`;
+}
+
 function renderTs() {
     const d = TS.data;
     const overall = { bad: ['Needs attention', 'ts-bad'], warn: ['Check the warnings', 'ts-warn'], unknown: ['Not enough data', 'ts-unknown'], ok: ['Looks fine', 'ts-ok'] }[d.status];
@@ -3094,7 +3132,8 @@ function renderTs() {
             <span class="ts-ico ts-${c.status}" aria-hidden="true">${TS_ICON[c.status]}</span>
             <div class="min-w-0"><div class="text-sm text-white font-medium">${escapeHtml(c.title)}</div>
               <div class="text-xs text-slate-300 mt-0.5 break-words">${escapeHtml(c.summary)}</div>
-              ${c.id === 'epa' && (c.detail.missing || []).length ? `<ul class="mt-1.5 text-xs text-red-200 list-disc pl-4">${c.detail.missing.map(m => `<li>${escapeHtml(m)}</li>`).join('')}</ul>` : ''}
+              ${c.id === 'epa' ? tsEpa(c) : ''}
+              ${c.id === 'gateway' ? tsDevice(c.detail.device) : ''}
               ${c.id === 'logon' && (c.detail.steps || []).length ? `<div class="mt-1.5 text-[11px] text-slate-400">${c.detail.steps.map(([n, v]) => `${escapeHtml(n)} ${v}s`).join(' · ')}</div>` : ''}
             </div></div>`).join('')}
       </div>
@@ -3104,8 +3143,9 @@ function renderTs() {
           ${tsNetwork(d.network)}
         </div>` : ''}
       ${d.sessions.length ? `<details class="mt-4"><summary class="text-xs text-sky-300 cursor-pointer select-none">Recent Gateway sessions (${d.sessions.length})</summary>
-        <div class="table-container mt-2"><table><thead><tr><th>Status</th><th>Type</th><th>From</th><th>Gateway</th><th>Start</th><th>End</th></tr></thead><tbody>
-        ${d.sessions.map(x => `<tr><td class="!py-2 text-xs">${escapeHtml(x.status || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.type || '')}</td><td class="!py-2 text-xs font-mono">${escapeHtml(x.ip || '')}</td>
+        <div class="table-container mt-2"><table><thead><tr><th>Status</th><th>Type</th><th>Device</th><th>From</th><th>Gateway</th><th>Start</th><th>End</th></tr></thead><tbody>
+        ${d.sessions.map(x => `<tr><td class="!py-2 text-xs">${escapeHtml(x.status || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.type || '')}</td>
+          <td class="!py-2 text-xs" title="${escapeHtml((x.device || {}).user_agent || '')}">${escapeHtml([(x.device || {}).os, (x.device || {}).access].filter(Boolean).join(' · ') || '—')}</td><td class="!py-2 text-xs font-mono">${escapeHtml(x.ip || '')}</td>
           <td class="!py-2 text-xs">${escapeHtml(x.gateway || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.start || '')}</td><td class="!py-2 text-xs">${escapeHtml(x.end_reason || x.end || '')}</td></tr>`).join('')}
         </tbody></table></div></details>` : ''}
       ${notes.length ? `<div class="mt-4 text-[11px] text-slate-500 space-y-0.5">${notes.map(x => `<div>${escapeHtml(x)}</div>`).join('')}</div>` : ''}`;
@@ -4676,6 +4716,12 @@ function startAutoRefresh() {
     } else if (active === 'security') {
         // counters and charts only: the events table keeps what the user opened
         if (viewAllowed('activity')) state.interval = setInterval(() => pollOnce('security', () => loadSecActivity()), 30000);
+    } else if (active === 'sessions') {
+        // new sign-ins show up on their own; not while the user has a row open
+        state.interval = setInterval(() => pollOnce('sessions', async () => {
+            if (document.hidden || document.querySelector('#sessTable tr[id^="sessDetail"]:not(.hidden)')) return;
+            await loadSessions(true);
+        }), 30000);
     } else if (active === 'wall') {
         // One pass hits every node of every instance - poll it less aggressively.
         state.interval = setInterval(() => pollOnce('wall', () => loadWall(true)), state.wallRefreshMs);
