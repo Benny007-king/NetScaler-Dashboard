@@ -6,6 +6,37 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.32.0
+**Failed device checks after the sign-in (post-authentication EPA)**
+- A post-authentication check names the user in its log lines (`User dana: -` on
+  the scan, `User: dana -` on the verdict). The name was stored with the colon,
+  so the user card did not find the failure under the user's name; the stored
+  lines are read again at start-up.
+- The verdict line ("Failed - User not allowed to login") was also listed as a
+  failed sign-in of a user called "not" (or "dana:") from the audit log. It is
+  only the device-check row now, and such rows stored earlier are not shown.
+- A session in an EPA quarantine group (nFactor EPA action, or a session
+  policy's client security group) says the device check failed and that it has
+  only that group's access.
+- The Sessions tab says when nothing can show a failed attempt: no syslog from
+  the NetScaler in the last hour (and which senders were refused), or device
+  checks configured while the Gateway does not log their failures
+  (`set vpn parameter -clientSecurityLog ON`).
+
+**Logs from a NetScaler configured by host name**
+- Syslog was accepted only from a node's address as typed in Settings; a node
+  given by host name had all its log lines refused. The name's addresses count
+  now.
+
+**Appliance DNS: Active Directory `.local` names**
+- systemd-resolved sends names ending in `.local` (`ddc01.lab.local`) to the DNS
+  servers only when the network link routes that domain to them, so they did
+  not resolve. Both the DHCP and the static network file now route `.local` to
+  the DNS servers, and DHCP's domain becomes the search domain.
+- **Settings → Network & DNS → Look up a name**: resolves a name the way the
+  dashboard does and shows the addresses or why it failed, and which DNS
+  servers were asked.
+
 ## 1.31.1
 **Citrix Director through OData v3**
 - A Controller whose `Get-MonitorServiceInstance` lists only OData v1-v3 (no v4)

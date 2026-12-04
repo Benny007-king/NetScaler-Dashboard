@@ -2293,7 +2293,8 @@ def api_troubleshoot_user():
         stored = [r for r in db.get_sessions(days=1, instance=iid) if same(r.get('username') or r.get('user'))]
         evs = db.get_security_events(instance=iid, since=since, kinds=security.SESSION_KINDS, text=short, limit=2000)
         vmap, smap = _cached_vserver_map(iid)
-        history = [r for r in _sessions_view(stored, evs, vmap, smap, bool(ns_live)) if same(r.get('user'))]
+        quar = _epa_config(inst, iid, nitro)['quarantine'] if nitro is not None else ()
+        history = [r for r in _sessions_view(stored, evs, vmap, smap, bool(ns_live), quar) if same(r.get('user'))]
     except Exception:
         history = []
     ad = ldap_account_status(short)
@@ -3665,7 +3666,7 @@ def _apply_app_lines(r, apps, smap, start, end):
         d['resource'] = ', '.join(names)
         d['protocol'] = 'ICA'
 
-def _sessions_view(stored, events, vmap, smap, live_ok):
+def _sessions_view(stored, events, vmap, smap, live_ok, quarantine=()):
     """The rows the Sessions tab shows: what NITRO reported (stored history), each
     completed from the log lines of the same session, plus the sessions known only
     from log lines, and failed / locked sign-ins."""
@@ -3714,7 +3715,8 @@ def _sessions_view(stored, events, vmap, smap, live_ok):
         r = dict(r)
         r['detail'] = dict(r.get('detail') or {})
         if r.get('status') in ('Failed', 'Locked'):
-            out.append(r)
+            if not _EPA_LINE_RE.search(str(r['detail'].get('log_line') or '')):
+                out.append(r)         # (an EPA line stored as a failed sign-in by 1.31 and earlier: not again)
             continue
         first, last = r.get('first_seen') or now, r.get('last_seen') or now
         r['_start_ts'] = first
@@ -3745,6 +3747,13 @@ def _sessions_view(stored, events, vmap, smap, live_ok):
         elif not r.get('end') or r.get('end') == 'Active':
             r['end'] = '—'
         r['duration'] = _fmt_dur((end or now) - start) if (end or r.get('status') == 'Active') else '—'
+        q = _quarantine_hit(r, quarantine)
+        if q:
+            d = r['detail']
+            d['epa_outcome'] = f'Device check failed - signed in to the quarantine group {q}'
+            d['note'] = ((d.get('note') + ' ') if d.get('note') else '') + (
+                f'The device check (EPA) failed, so the Gateway put this session in the quarantine group "{q}": '
+                'it has only the access that group gives.')
         if r.get('status') == 'Active':
             r['end_reason'] = ''
         elif not r.get('end_reason'):
@@ -3789,6 +3798,83 @@ def _sessions_view(stored, events, vmap, smap, live_ok):
     out.sort(key=lambda r: parse_dmy(r.get('start')), reverse=True)
     return out
 
+def _quarantine_hit(r, quarantine):
+    """The EPA quarantine group a session's groups contain, or ''."""
+    if not quarantine:
+        return ''
+    groups = str((r.get('detail') or {}).get('groups') or r.get('groups') or '')
+    mine = {g.strip().lower() for g in re.split(r'[,;]', groups) if g.strip()}
+    return next((q for q in quarantine if q.lower() in mine), '')
+
+_EPA_CFG = {}                 # instance id -> (read at, {'checks', 'logging', 'quarantine'})
+_EPA_CFG_LOCK = threading.Lock()
+
+def _epa_config(inst, iid, nitro=None):
+    """The EPA checks configured on an instance, whether the Gateway logs their
+    failures, and the quarantine groups; read at most every ten minutes."""
+    with _EPA_CFG_LOCK:
+        hit = _EPA_CFG.get(iid)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+    cfg = {'checks': [], 'logging': None, 'quarantine': []}
+    try:
+        nitro = nitro or get_nitro('primary', inst)
+        cfg['checks'] = epa.checks(nitro)
+        if cfg['checks']:
+            cfg['logging'] = epa.logging_on(nitro)
+        q = []
+        for c in cfg['checks']:
+            for k in ('quarantine_group', 'group'):
+                g = str(c.get(k) or '').strip()
+                if g and g not in q:
+                    q.append(g)
+        cfg['quarantine'] = q
+    except Exception as e:
+        logger.info(f"EPA configuration could not be read: {str(e)[:160]}")
+        return cfg                               # not cached: asked again next time
+    with _EPA_CFG_LOCK:
+        _EPA_CFG[iid] = (time.time(), cfg)
+    return cfg
+
+def _log_feed(iid):
+    """How the NetScaler's log reaches this dashboard for an instance: syslog
+    (last line received) and the background reading of its audit log."""
+    last_syslog = 0.0
+    try:
+        for sender, s in (security.receiver.status().get('senders') or {}).items():
+            if _syslog_sender(sender) == iid:
+                last_syslog = max(last_syslog, float(s.get('last') or 0))
+    except Exception:
+        pass
+    polls = [v for (i, _ip), v in list(security.poll_status.items()) if i == iid]
+    try:
+        refused = [x['sender'] for x in security.receiver.status().get('rejected') or []
+                   if time.time() - float(x.get('last') or 0) < 3600]
+    except Exception:
+        refused = []
+    return {'syslog_last': last_syslog, 'refused': refused[:3],
+            'audit_ok': any(p.get('audit') is not None for p in polls),
+            'audit_error': next((p.get('audit_error') for p in polls if p.get('audit_error')), '')}
+
+def _session_notices(iid, epa_cfg, feed):
+    """What stops sign-ins or device checks from reaching the Sessions tab."""
+    out = []
+    if time.time() - feed['syslog_last'] > 3600:
+        msg = ('No log line has come from this NetScaler by syslog in the last hour: the dashboard reads only the last '
+               '256 lines of its audit log, once a minute, so a failed sign-in or device check can scroll past unseen. '
+               'Security tab → checklist → "Send logs to this dashboard" has the commands.')
+        if feed.get('refused'):
+            msg += (f' Syslog messages were refused from {", ".join(feed["refused"])}: not a node address configured '
+                    'here (the NetScaler may send its log from another address - see SYSLOG_EXTRA_SENDERS).')
+        if feed['audit_error']:
+            msg += f' Its audit log could not be read either: {feed["audit_error"][:160]}'
+        out.append({'level': 'warn' if feed['audit_ok'] else 'bad', 'text': msg})
+    if epa_cfg.get('checks') and epa_cfg.get('logging') is False:
+        out.append({'level': 'bad', 'text': (
+            'Device checks (EPA) are configured but the Gateway does not log their failures, so a failed check '
+            'leaves no row here. On the NetScaler: set vpn parameter -clientSecurityLog ON')})
+    return out
+
 def parse_dmy(text):
     try:
         return datetime.strptime(str(text or ''), '%d/%m/%Y %H:%M:%S').timestamp()
@@ -3801,6 +3887,10 @@ def parse_dmy(text):
 _MGMT_AUDIT_RE = re.compile(
     r'CMD_EXECUTED|rba\s+authentication|\bSSHD\b|\bADM_User\b|\bnsnetsvc\b|\bAPPFW\b'
     r'|\bdefault\s+(?:API|CLI|GUI|UI|SYSTEM)\b', re.I)
+
+# Device-check (EPA) lines: "... Client_security_check "Failed - User not allowed to
+# login"" reads like a failed sign-in of a user called "not" - they are EPA rows instead.
+_EPA_LINE_RE = re.compile(r'\bCLISEC_|nfactor[_ ]epa', re.I)
 
 def _system_usernames(nitro):
     """Management account names, so their login events can be filtered out."""
@@ -3826,6 +3916,8 @@ def _audit_failed_locked_rows(nitro):
             line = str(it.get('value', '')) if isinstance(it, dict) else str(it)
             if _MGMT_AUDIT_RE.search(line):
                 continue                      # management plane - not an AAA session
+            if _EPA_LINE_RE.search(line):
+                continue                      # a device check (EPA): its own row, from the log events
             low = line.lower()
             is_lock = bool(re.search(r'lock(?:ed)?\s*out|lockout|account\s+(?:is\s+|has\s+been\s+)?locked|user\s+\S+\s+(?:is\s+)?locked', low))
             is_fail = (('login' in low or 'logon' in low or 'authentic' in low)
@@ -3962,9 +4054,11 @@ def api_user_sessions():
         events = db.get_security_events(instance=instance_id, since=time.time() - db.RETENTION_DAYS * 86400,
                                         kinds=security.SESSION_KINDS + ('epa_fail',), limit=20000)
         vmap, smap = _cached_vserver_map(instance_id)
-        return jsonify({'sessions': _sessions_view(stored, events, vmap, smap, live_ok),
+        epa_cfg = _epa_config(inst, instance_id) if live_ok else {'checks': [], 'logging': None, 'quarantine': []}
+        return jsonify({'sessions': _sessions_view(stored, events, vmap, smap, live_ok, epa_cfg['quarantine']),
                         'source': 'history', 'retention_days': db.RETENTION_DAYS,
-                        'live': live_ok, 'log_lines': len(events)})
+                        'live': live_ok, 'log_lines': len(events),
+                        'notices': _session_notices(instance_id, epa_cfg, _log_feed(instance_id))})
     except Exception as e:
         logger.warning(f"Session history unavailable, returning live only: {e}")
 
@@ -4186,15 +4280,38 @@ def _load_marks():
 
 SEC_MARKS = _load_marks()
 
+_HOST_ADDRS = {}              # node host name -> (looked up at, {addresses})
+_HOST_ADDRS_LOCK = threading.Lock()
+
+def _host_addresses(host):
+    """The addresses a node given by host name has (looked up at most every five
+    minutes, a failed lookup at most every minute)."""
+    with _HOST_ADDRS_LOCK:
+        hit = _HOST_ADDRS.get(host)
+        if hit and time.time() - hit[0] < (300 if hit[1] else 60):
+            return hit[1]
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)}
+    except Exception:
+        addrs = set()
+    with _HOST_ADDRS_LOCK:
+        _HOST_ADDRS[host] = (time.time(), addrs)
+    return addrs
+
 def _syslog_sender(ip):
-    """The instance a syslog sender belongs to: one of its nodes' addresses, or an
-    address given in SYSLOG_EXTRA_SENDERS (ip=instance id, comma separated)."""
+    """The instance a syslog sender belongs to: one of its nodes' addresses (a node
+    given by host name: the addresses the name has), or an address given in
+    SYSLOG_EXTRA_SENDERS (ip=instance id, comma separated)."""
     ip = str(ip or '')
+    named = []
     for inst in get_instances():
         for k in ('primary', 'secondary'):
             node = inst.get(k)
-            if isinstance(node, dict) and str(node.get('ip') or '').strip() == ip and ip:
+            addr = str(node.get('ip') or '').strip() if isinstance(node, dict) else ''
+            if addr and addr == ip:
                 return str(inst.get('id'))
+            if addr and not security.valid_ip(addr):
+                named.append((addr, str(inst.get('id'))))
         # a cluster member (the list last read through the CLIP - no network call here)
         hit = _CLUSTER_CACHE.get(str(inst.get('id')))
         if ip and hit and any(m['ip'] == ip for m in hit[1]):
@@ -4203,6 +4320,9 @@ def _syslog_sender(ip):
         a, _, b = pair.strip().partition('=')
         if a.strip() == ip and b.strip():
             return b.strip()
+    for host, iid in named:
+        if ip and ip in _host_addresses(host):
+            return iid
     return None
 
 def _security_targets():

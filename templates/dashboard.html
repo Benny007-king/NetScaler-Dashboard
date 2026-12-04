@@ -386,6 +386,14 @@
               <span id="dnsMsg" class="text-xs" role="status" aria-live="polite"></span>
             </div>
           </div>
+          <div class="border-t border-slate-700/60 mt-4 pt-4">
+            <label for="dnsLookupName" class="block text-xs text-slate-400 mb-1">Look up a name (as the dashboard does, for a Delivery Controller, a NetScaler or the directory)</label>
+            <div class="flex flex-wrap items-center gap-3">
+              <input id="dnsLookupName" type="text" placeholder="ddc01.corp.example.com" spellcheck="false" onkeydown="if(event.key==='Enter')dnsLookup()" class="flex-1 min-w-[14rem] bg-slate-900 border border-slate-700 rounded p-2 text-white text-sm font-mono">
+              <button type="button" onclick="dnsLookup()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm border border-slate-600">Look up</button>
+            </div>
+            <div id="dnsLookupOut" class="text-xs mt-2" role="status" aria-live="polite"></div>
+          </div>
           <p id="dnsHostNote" class="hidden text-xs text-slate-400">This dashboard is not running as the appliance: its DNS comes from the host it runs on (or <span class="font-mono">docker run --dns</span>).</p>
         </div>
       </div>
@@ -787,6 +795,7 @@
             <button onclick="exportToPDF('sessTable', 'User_Sessions')" class="bg-red-700 hover:bg-red-600 text-white px-4 py-2 rounded-lg border border-red-600 transition-colors">PDF</button>
         </div>
       </div>
+      <div id="sessNotices" class="hidden space-y-2 mb-3" role="status" aria-live="polite"></div>
       <div class="table-container">
         <table>
           <thead><tr><th class="w-8"></th><th class="w-12">#</th><th>User</th><th>Connection Type</th><th>Status</th><th>Duration</th><th>Source IP</th><th>Gateway</th><th>Start Time</th><th>End Time</th><th>End Reason</th></tr></thead>
@@ -1679,6 +1688,19 @@ async function loadDns() {
     $('dnsHostNote').classList.toggle('hidden', !!d.appliance);
     ['dns1', 'dns2', 'dns3'].forEach((id, i) => { $(id).value = (set || [])[i] || ''; });
     setChip('network', set && set.length ? String(set.length) : (d.appliance ? 'DHCP' : 'host'));
+}
+
+async function dnsLookup() {
+    const name = $('dnsLookupName').value.trim();
+    if (!name) return;
+    $('dnsLookupOut').innerHTML = '<span class="text-slate-400">Looking up…</span>';
+    const r = await getJSON('/api/appliance/dns/lookup', { method: 'POST', body: JSON.stringify({ name }) });
+    if (!r.ok) { $('dnsLookupOut').innerHTML = `<span class="text-red-400">✖ ${escapeHtml(r.data.error || 'Failed')}</span>`; return; }
+    const d = r.data;
+    const via = `<div class="text-slate-500 mt-1">Asked: ${escapeHtml((d.servers || []).join(', ') || 'no DNS server')}${(d.search || []).length ? ' &middot; search domains: ' + escapeHtml(d.search.join(', ')) : ''}${d.note ? ' &middot; ' + escapeHtml(d.note) : ''}</div>`;
+    $('dnsLookupOut').innerHTML = (d.addresses || []).length
+        ? `<span class="text-green-400">✔ ${escapeHtml(d.name)} → <span class="font-mono">${escapeHtml(d.addresses.join(', '))}</span></span> <span class="text-slate-500">(${d.ms} ms)</span>${via}`
+        : `<span class="text-red-400">✖ ${escapeHtml(d.error || 'No address')}</span>${via}`;
 }
 
 async function saveDns(clear) {
@@ -2769,6 +2791,11 @@ async function loadSessions(background) {
     const r = await getJSON(`/api/user-sessions?${qs(p)}`, background ? { headers: { 'X-Idle-Refresh': '1' } } : undefined);
     if (background && !r.ok) return;              // keep what is shown
     const arr = r.ok ? (r.data.sessions || []) : [];
+    const notes = (r.ok && r.data.notices) || [];
+    const noteCls = { bad: 'border-red-500/40 bg-red-500/10 text-red-200', warn: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+                      info: 'border-slate-600 bg-slate-800/60 text-slate-300' };
+    $('sessNotices').innerHTML = notes.map(n => `<div class="text-xs rounded-lg border px-3 py-2 ${noteCls[n.level] || noteCls.info}">${escapeHtml(n.text)}</div>`).join('');
+    $('sessNotices').classList.toggle('hidden', !notes.length);
     
     const fromTime = $('sessFrom').value ? new Date($('sessFrom').value).getTime() : 0;
     const toTime = rangeEnd('sessTo');

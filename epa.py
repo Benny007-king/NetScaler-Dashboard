@@ -92,7 +92,8 @@ def checks(nitro) -> list:
 
 # --------------------------------------------------------------- log lines
 # With client security logging on (set vpn parameter -clientSecurityLog ON) the
-# Gateway writes, for every failed scan of a pre-/post-authentication EPA check:
+# Gateway writes, for every failed scan of a pre-/post-authentication EPA check
+# (before the sign-in the lines carry the Case ID, after it "User dana:" / "User: dana"):
 #
 #   SSLVPN CLISEC_EXP_EVAL ... : CaseID 38136: - Client IP <ip> - Vserver <ip:port>
 #       - Client security check <the expression> FAILED(3) on the client machine
@@ -102,7 +103,8 @@ def checks(nitro) -> list:
 # The Case ID is what the user sees on the EPA error page. nFactor EPA adds lines
 # such as "ns_aaa_nfactor_epa_eval: Evaluation to deny, Reason:2" and "nFactor EPA:
 # Skip ... due to epa failed and quarantine group is configured". None of them name
-# the user: the scan runs before the sign-in (see attribute()).
+# the user when the scan runs before the sign-in (see attempts()); a post-authentication
+# scan's lines do.
 #
 # Only these lines are EPA events. A Gateway LOGIN / LOGOUT / ICA line is never one,
 # even when its group list holds a group called "EPA-Failed" or "Quarantine".
@@ -113,7 +115,10 @@ _PASSED = re.compile(r"\b(PASSED|SUCCESS(FUL)?|SUCCEEDED|ALLOW(ED)?)\b", re.I)
 _CASE = re.compile(r"\bCase\s*ID\s*:?\s*(\d+)", re.I)
 _CIP = re.compile(r"\bClient[\s_]*IP\s*:?\s*([0-9A-Fa-f:.]{3,45}[0-9A-Fa-f])", re.I)
 _VS = re.compile(r"\bVserver\s*:?\s*([0-9A-Fa-f:.\[\]]+:\d+|\S+)", re.I)
-_USER = re.compile(r"\bUser(?:name)?\s*:?\s+\"?([^\s\",|]+)\"?\s+-\s", re.I)     # "User dana - Client_ip ..."
+# "User: dana - ClientIP ..." (CLISEC_CHECK after the sign-in), "User dana: - ClientIP ..."
+# (CLISEC_EXP_EVAL after the sign-in) and "User dana - Client_ip ..." (AAA). The name
+# never keeps the colon the scan line puts after it.
+_USER = re.compile(r"\bUser(?:name)?(?:\s*:\s*|\s+)\"?([^\s\",|]+?)\"?:?\s+-\s", re.I)
 _SCAN = re.compile(r"Client\s+security\s+check\s+(?P<expr>.+?)\s+(?P<res>(?:FAILED|PASSED|SUCCESS\w*|ERROR)\s*(?:\(\s*-?\d+\s*\))?)"
                    r"(?P<tail>\s+on\s+the\s+client\s+machine.*)?\s*$", re.I | re.S)
 _SUMMARY_EXPR = re.compile(r'Client_security_expression\s*:?\s*"((?:\\"|[^"])*)"', re.I)

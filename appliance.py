@@ -121,6 +121,69 @@ def resolv_nameservers(path="/etc/resolv.conf") -> list:
     return out
 
 
+def resolv_search(path="/etc/resolv.conf") -> list:
+    """The search domains this process uses."""
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] in ("search", "domain"):
+                    out.extend(p for p in parts[1:] if p not in out)
+    except OSError:
+        pass
+    return out
+
+
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)(?!-)[A-Za-z0-9_-]{1,63}(?<!-)(?:\.(?!-)[A-Za-z0-9_-]{1,63}(?<!-))*\.?$")
+
+
+def lookup(name: str, timeout: float = 8.0) -> dict:
+    """Resolve a host name the way the dashboard does (getaddrinfo): its addresses,
+    or why it failed, and the resolver in use."""
+    import socket
+    name = str(name or "").strip()
+    out = {"name": name, "addresses": [], "error": "", "servers": resolv_nameservers(), "search": resolv_search()}
+    if not _HOSTNAME.match(name):
+        out["error"] = "Not a host name."
+        return out
+    res = {}
+
+    def work():
+        try:
+            res["v"] = socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+        except socket.gaierror as e:
+            res["e"] = e
+        except Exception as e:                      # noqa: BLE001 - reported to the user
+            res["e"] = e
+    t = threading.Thread(target=work, daemon=True)
+    started = time.time()
+    t.start()
+    t.join(timeout)
+    out["ms"] = int((time.time() - started) * 1000)
+    if t.is_alive():
+        out["error"] = f"No answer within {int(timeout)} seconds - the DNS servers did not reply."
+    elif "e" in res:
+        e = res["e"]
+        code = getattr(e, "errno", None)
+        if code == getattr(socket, "EAI_NONAME", -2):
+            out["error"] = "The DNS servers answered that this name does not exist."
+        elif code == getattr(socket, "EAI_AGAIN", -3):
+            out["error"] = "The DNS servers could not be reached, or refused to answer for this name."
+        else:
+            out["error"] = f"The name could not be resolved: {e}"
+    else:
+        seen = []
+        for _f, _t, _p, _c, sa in res.get("v") or []:
+            if sa and sa[0] not in seen:
+                seen.append(sa[0])
+        out["addresses"] = seen
+    if out["servers"] == ["127.0.0.53"]:
+        out["note"] = ("The appliance's own resolver (systemd-resolved) answers here and asks the DNS servers of "
+                       "Settings, DHCP or the console menu; it sends names ending in .local to them as well.")
+    return out
+
+
 def clean_dns_servers(values) -> list:
     """Unique IPv4/IPv6 addresses, at most three (what resolv.conf honours);
     raises ValueError naming the first entry that is not an address."""
@@ -240,6 +303,14 @@ def register(app, login_required, data_dir: str, logger, owner_required=None) ->
             f.write("dns\n")
         logger.info(f"DNS servers requested: {', '.join(servers) or 'from DHCP / the console'}")
         return jsonify({"success": True, "servers": servers})
+
+    @app.route("/api/appliance/dns/lookup", methods=["POST"])
+    @login_required
+    @owner
+    def api_appliance_dns_lookup():
+        """Settings -> Network & DNS: look a name up from inside the dashboard."""
+        body = request.get_json(force=True, silent=True) or {}
+        return jsonify(lookup(str(body.get("name") or "")[:253]))
 
     @app.route("/api/appliance/upgrade", methods=["POST"])
     @login_required

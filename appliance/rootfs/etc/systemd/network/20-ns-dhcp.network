@@ -6,7 +6,12 @@ Name=en* eth*
 [Network]
 DHCP=ipv4
 IPv6AcceptRA=yes
+# systemd-resolved sends names ending in .local (an Active Directory domain such
+# as lab.local) to the DNS servers only when a link routes that domain to them.
+Domains=~local
 
 [DHCPv4]
 # Identify by MAC so a DHCP reservation made for the VM's adapter just works.
 ClientIdentifier=mac
+# The DHCP server's domain becomes the search domain: short names work too.
+UseDomains=yes

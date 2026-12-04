@@ -150,5 +150,64 @@ check((g.get("detail") or {}).get("device", {}).get("os") == "Windows 10/11" and
       "the user card shows the OS, the client and the user agent", (g, r.get("sessions")))
 check(not any(x["id"] == "epa" and x["status"] == "bad" for x in r["checks"]), "kim's groups do not make a failed device check")
 
+# ---------------------------------------------- post-authentication EPA (LDAP, then the check)
+# After the sign-in the lines name the user: "User benny: -" on the scan, "User: benny -" on the verdict.
+PA_SCAN = (f'{stamp(t - 200)} ns-gw01 0-PPE-0 : default SSLVPN CLISEC_EXP_EVAL 120 0 :  User benny: - ClientIP 198.51.100.80 - '
+           f'Vserver {GW_IP}:443 - Client security check CLIENT.SYSTEM.DOMAIN(lab.local) EXISTS FAILED(3) on the client machine')
+PA_OUT = (f'{stamp(t - 200)} ns-gw01 0-PPE-0 : default SSLVPN CLISEC_CHECK 121 0 :  User: benny - ClientIP 198.51.100.80 - '
+          f'Vserver {GW_IP}:443 - Client_security_expression "CLIENT.SYSTEM.DOMAIN(lab.local) EXISTS" - '
+          f'Client_security_check "Failed - User not allowed to login"')
+check(security.parse_line(PA_SCAN)["username"] == "benny" and security.parse_line(PA_OUT)["username"] == "benny",
+      "post-authentication lines: the user, without the colon the scan line puts after the name",
+      (security.parse_line(PA_SCAN)["username"], security.parse_line(PA_OUT)["username"]))
+ev = security.parse_line(PA_SCAN)
+row = security.make_row(ev, iid, "primary")
+row.update(ev_key="pa0", username="benny:")          # as 1.31 stored it
+app.db.add_security_events([row])
+store(PA_OUT, "pa1")
+app.db.reclassify_security("epa_fail", security.reparse_stored)       # done at every start
+check(not [e for e in app.db.get_security_events(instance=iid, since=t - 3600, kinds=("epa_fail",)) if e["username"] == "benny:"],
+      "a user name stored with the colon is read again without it")
+# 1.31 also took the verdict line for a failed sign-in of a user called "not"
+app.db.upsert_sessions("primary", [app._synthetic_row("not", "Failed", when=app._fmt_ts(t - 600), conn_type="AAA login",
+                                                       sid="not|Failed|x", extra={"log_line": OUTCOME, "source": "Appliance audit log"})],
+                       instance=iid)
+# the Gateway: a quarantine group for failed checks, client security logging off; its
+# audit log holds the device-check lines
+base_data = fake.data
+fake.data = lambda: dict(base_data(), epaaction=[{"name": "EPA_Domain", "csecexpr": "sys_0_DOMAIN_SUFFIX_anyof_lab.local[COMMENT: Domain]",
+                                                  "quarantinegroup": "Quarantine", "defaultepagroup": "EPA-OK"}],
+                         vpnparameter={"sesstimeout": 30, "clientsecuritylog": "OFF"},
+                         auditmessages=[{"value": v} for v in (PA_SCAN, PA_OUT, OUTCOME)])
+app._EPA_CFG.clear()
+res = c.get("/api/user-sessions").get_json()
+rows = res["sessions"]
+check(not [r for r in rows if r["type"] == "AAA login" and r["user"] in ("not", "benny", "benny:")],
+      "a device-check line is never a failed sign-in (no user 'not'), from the log or from the stored history",
+      [(r["user"], r["type"]) for r in rows if r["type"] == "AAA login"])
+ben = [r for r in rows if r["type"] == "Device check (EPA)" and r["user"] == "benny"]
+bd = ben[0]["detail"] if ben else {}
+check(len(ben) == 1 and bd.get("epa_outcome") == "Failed - User not allowed to login" and "note" not in bd
+      and [x["check"] for x in bd.get("epa_checks", [])] == ["CLIENT.SYSTEM.DOMAIN(lab.local) EXISTS"],
+      "benny's failed post-authentication check: one row, his name from the log, the check that failed", ben)
+kim = [r for r in rows if r["user"] == "kim" and r["type"] != "Device check (EPA)"]
+check(kim and "quarantine group Quarantine" in (kim[0]["detail"].get("epa_outcome") or ""),
+      "a session in the EPA quarantine group says the device check failed", kim and kim[0]["detail"])
+texts = " ".join(n["text"] for n in res.get("notices") or [])
+check("clientSecurityLog ON" in texts and "syslog" in texts,
+      "the Sessions tab says the Gateway does not log device checks, and that no syslog arrives", res.get("notices"))
+r = c.get("/api/troubleshoot/user?user=benny&ping=0").get_json()
+e = next((x for x in r["checks"] if x["id"] == "epa"), {})
+check(e.get("status") == "bad" and "CLIENT.SYSTEM.DOMAIN" in json.dumps(e.get("detail")),
+      "the user card finds benny's failed check by his name - he never signed in, so there is no address to go by", e)
+
+# a node given by host name: its syslog is still taken (it arrives from the name's address)
+check(app._syslog_sender("127.0.0.1") is None, "a sender that is no node is refused")
+nc = app.load_nodes_config()
+nc["instances"][0]["primary"]["ip"] = "localhost"
+app.save_nodes_config(nc)
+check(app._syslog_sender("127.0.0.1") == iid, "a node configured by host name: its log is accepted from the address of the name",
+      app._syslog_sender("127.0.0.1"))
+
 print("\n" + ("all passed" if not bad else f"{bad} FAILED"))
 sys.exit(1 if bad else 0)

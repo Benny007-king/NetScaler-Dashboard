@@ -149,6 +149,11 @@ check(st(sec, "/api/appliance/dns", json={"servers": ["192.0.2.53"]}) == 403, "D
 r = admin.post("/api/appliance/dns", json={"servers": ["192.0.2.53", " 2001:db8::53 ", "192.0.2.53"]})
 want = json.load(open(os.path.join(app.DATA_DIR, "network", "dns.json")))
 check(r.status_code == 200 and want["servers"] == ["192.0.2.53", "2001:db8::53"], "DNS servers written for the host agent", want)
+check(st(sec, "/api/appliance/dns/lookup", json={"name": "localhost"}) == 403, "a name lookup needs the settings role")
+r = admin.post("/api/appliance/dns/lookup", json={"name": "localhost"}).get_json()
+check(r["addresses"] and not r["error"] and "servers" in r, "a name looked up as the dashboard does", r)
+r = admin.post("/api/appliance/dns/lookup", json={"name": "not a name; rm -rf"}).get_json()
+check(r["error"] == "Not a host name." and not r["addresses"], "anything but a host name is refused", r)
 del os.environ["NS_APPLIANCE"]
 
 # ------------------------------------------------------------------ a fake Director (Monitor Service OData)

@@ -39,6 +39,7 @@ put 0644 etc/systemd/system/ns-dns.service
 put 0644 etc/systemd/system/ns-issue.service
 put 0644 etc/systemd/system/systemd-networkd-wait-online.service.d/ns-appliance.conf
 put 0644 etc/systemd/network/20-ns-dhcp.network
+put 0644 etc/systemd/network/10-ns-static.network.d/40-ns-local-domain.conf
 put 0644 etc/systemd/journald.conf.d/ns-appliance.conf
 put 0644 etc/docker/daemon.json
 put 0644 etc/issue
@@ -50,6 +51,7 @@ echo "$VERSION" > "$ROOT/etc/ns-appliance/version"
 
 if [ -z "$ROOT" ]; then
   systemctl daemon-reload
+  networkctl reload >/dev/null 2>&1 || true                # new network settings (1.32.0: .local names)
   systemctl enable ns-dashboard.service ns-upgrade.path ns-dns.path ns-issue.service >/dev/null 2>&1
   systemctl restart ns-issue.service >/dev/null 2>&1 || true
   systemctl start ns-dns.path >/dev/null 2>&1 || true      # new in 1.29.0: an upgrade starts it at once

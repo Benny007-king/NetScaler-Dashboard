@@ -234,8 +234,24 @@ dns_set() {   # dns_set <json array> <expected servers csv>
 }
 [ "$(api -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{"servers": ["not-an-ip"]}' "$BASE/api/appliance/dns")" = 400 ]   || die "a DNS server that is not an address was accepted"
 dns_set '["192.0.2.53", "198.51.100.53"]' "192.0.2.53,198.51.100.53"
+pass "DNS servers applied by the host agent; the dashboard came back after its restart"
+# A site DNS server serving an Active Directory .local domain: a DNS server in this
+# container (10.0.2.2 from inside the VM). systemd-resolved sends .local names to
+# DNS servers only when the link routes that domain to them.
+python3 "$SRC/appliance/test-dns-server.py" 127.0.0.1 53 ddc01.lab.local=192.0.2.44 &
+DNS_PID=$!
+sleep 1
+kill -0 "$DNS_PID" 2>/dev/null || die "test setup: the test DNS server did not start"
+dns_set '["10.0.2.2"]' "10.0.2.2"
+look() { api --max-time 20 -H 'Content-Type: application/json' -d "{\"name\": \"$1\"}" "$BASE/api/appliance/dns/lookup"; }
+res=$(look ddc01.lab.local)
+jq -e '.addresses | index("192.0.2.44") != null' <<<"$res" >/dev/null || die "a .local name is not resolved through the DNS server: $res"
+res=$(look nothing-here.lab.local)
+jq -e '(.addresses | length) == 0 and (.error | test("does not exist"))' <<<"$res" >/dev/null || die "a missing .local name: unexpected answer $res"
+pass "a .local name (Active Directory) is asked of the DNS server and resolved; a missing one is reported as missing"
+kill "$DNS_PID" 2>/dev/null || true
 dns_set '[]' ""
-pass "DNS servers applied by the host agent and cleared again; the dashboard came back after its restart"
+pass "DNS servers cleared again"
 
 # ----------------------------------------------------------------- 7. rollback
 step "7. A release that cannot start"
