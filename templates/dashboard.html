@@ -896,6 +896,10 @@
           <h2 class="text-lg font-semibold text-white">Activity</h2>
           <p id="secRecv" class="text-xs text-slate-400 mt-1"></p>
           <div id="secProblems" class="hidden text-xs text-amber-300 mt-2 space-y-1"></div>
+          <details id="secUnknown" class="hidden mt-2 text-xs"><summary class="cursor-pointer text-slate-400 hover:text-slate-200"></summary>
+            <p class="text-slate-500 mt-2">Gateway and sign-in lines (SSLVPN, AAA, AAATM) the dashboard does not read yet, newest first. Nothing is wrong with them; they show what the NetScaler writes.</p>
+            <pre id="secUnknownLines" class="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all bg-slate-950/60 border border-slate-700 rounded p-2 text-[11px] text-slate-300"></pre>
+          </details>
         </div>
         <div class="flex gap-1" role="group" aria-label="Time range">
           <button class="range-btn text-xs px-3 py-1.5 rounded-lg border border-slate-600 text-slate-300" data-range="1h" onclick="setSecRange('1h')">1 hour</button>
@@ -4385,6 +4389,10 @@ async function loadSecActivity() {
     $('secProblems').classList.toggle('hidden', !problems.length);
     if (rc.queue_dropped) recv += ` ${rc.queue_dropped} event(s) dropped because they arrived faster than they could be stored.`;
     $('secRecv').textContent = recv;
+    const unk = rc.unrecognised || [];
+    $('secUnknown').classList.toggle('hidden', !unk.length);
+    $('secUnknown').querySelector('summary').textContent = `${unk.length} recent Gateway / sign-in line(s) not recognised`;
+    $('secUnknownLines').textContent = unk.map(u => `[${u.source}, ${secAgo(u.at)}] ${u.line}`).join('\n');
     renderSecCharts(a);
     // policy hits
     $('secRecentHead').textContent = { '1h': 'Last hour', '24h': 'Last 24 h', '7d': 'Last 7 days' }[SEC.range];

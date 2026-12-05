@@ -6,6 +6,25 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.32.1
+**Failed nFactor device checks (an EPA factor, e.g. LDAP and then EPA)**
+- nFactor EPA does not write `CLISEC_*` lines: it writes generic
+  `SSLVPN Message` lines at the DEBUG level, whatever `clientSecurityLog` says -
+  `[Client IP:Port - <ip>:<port>] - User: dana - Client_security_expression "..."
+  -Client_security_check Fail`, and the result handed to the EPA plug-in,
+  `{"epaMessage":"Case ID : a7c95","type":"Failed"}`. They were not recognised
+  and were dropped, so a failed check showed nowhere. They are now a
+  *Device check (EPA)* row with the user, the check that failed and the Case ID,
+  and the user card finds them by the user or by the Case ID.
+- The Case ID nFactor shows the user is hexadecimal (`a7c95`): accepted.
+- The "client security log is off" notice is shown only for classic checks
+  (pre-authentication and session policies); for nFactor EPA the Sessions tab
+  says instead when the syslog action pointing here does not send DEBUG lines
+  (`set audit syslogAction <name> -logLevel ALL`).
+- **Security tab → Activity** lists the recent Gateway / sign-in lines
+  (SSLVPN, AAA, AAATM) the dashboard does not recognise, so a log format nobody
+  has seen yet is visible instead of silently dropped.
+
 ## 1.32.0
 **Failed device checks after the sign-in (post-authentication EPA)**
 - A post-authentication check names the user in its log lines (`User dana: -` on

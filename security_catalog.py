@@ -299,6 +299,8 @@ add rewrite policy Gateway_CSP_Header_Policy "HTTP.RES.HEADER(\"Content-Security
             "The dashboard listens on UDP and TCP 514 and only accepts messages from the management address "
             "of a node configured in Settings.",
             "Log level INFORMATIONAL is needed: the login and policy messages are written at that level.",
+            "nFactor device checks (EPA) write their result at the DEBUG level: with nFactor EPA, use -logLevel ALL "
+            "so every failed check reaches the dashboard.",
         ],
         "variants": [{"label": "All versions", "commands": [
             ("Syslog server, policy and global binding", r'''add audit syslogAction Dashboard_Syslog_Action <DASHBOARD_ADDRESS> -serverPort 514 -logLevel EMERGENCY ALERT CRITICAL ERROR WARNING NOTICE INFORMATIONAL -userDefinedAuditlog YES -transport UDP

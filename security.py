@@ -1306,6 +1306,36 @@ def reparse_stored(row):
     new["ts_epoch"] = float(row.get("ts") or new["ts_epoch"])
     return new
 
+# ====================================================== lines not recognised
+# Gateway / sign-in lines (SSLVPN, AAA, AAATM) the dashboard did not recognise: the
+# last ones per instance, shown on the Security tab, so a log format nobody has seen
+# yet is visible instead of silently dropped.
+_UNRECOGNISED = {}                 # instance -> {line: (last seen, source)}
+_UNRECOGNISED_LOCK = threading.Lock()
+_UNRECOGNISED_KEEP = 60
+
+
+def note_unrecognised(instance, line, source):
+    h = _NS_HEAD.search(str(line or ""))
+    if not h or h.group("module") not in ("SSLVPN", "AAA", "AAATM"):
+        return
+    if epa.known_line(str(line)):
+        return                                 # an EPA line read on purpose (a passed check, a step)
+    text = str(line)[h.start():][:1500]
+    with _UNRECOGNISED_LOCK:
+        d = _UNRECOGNISED.setdefault(str(instance), {})
+        d.pop(text, None)                      # the audit log is read again every minute: once per line
+        d[text] = (time.time(), source)
+        while len(d) > _UNRECOGNISED_KEEP:
+            d.pop(next(iter(d)))
+
+
+def unrecognised(instance) -> list:
+    with _UNRECOGNISED_LOCK:
+        d = dict(_UNRECOGNISED.get(str(instance)) or {})
+    return [{"line": k, "at": v[0], "source": v[1]} for k, v in reversed(list(d.items()))]
+
+
 # ================================================================ syslog
 class _Receiver:
     def __init__(self):
@@ -1342,6 +1372,7 @@ class _Receiver:
         if ev is None:
             with self.lock:
                 self.ignored += 1
+            note_unrecognised(inst, text, "syslog")
             return
         with self.lock:
             self.accepted += 1
@@ -1523,6 +1554,8 @@ def poll_once(targets, on_facts):
                     ev = parse_line(line, time.time())
                     if ev is not None:
                         ingest.put(make_row(ev, inst, ip))
+                    else:
+                        note_unrecognised(inst, line, "audit log")
             except Exception as e:
                 st["audit_error"] = nitro_error(e)
                 logger.info(f"Audit messages from {ip} could not be read: {st['audit_error']}")

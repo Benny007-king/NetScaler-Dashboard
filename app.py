@@ -2239,12 +2239,16 @@ def api_troubleshoot_user():
     # The EPA error page shows the user a case ID: typed here, it finds that attempt
     # and - when the log ties it to a sign-in - the user.
     case_att = None
-    if re.match(r'^\d{3,12}$', user):
+    if re.match(r'^(?=[0-9A-Fa-f]*\d)[0-9A-Fa-f]{3,16}$', user):
         try:
             evs = db.get_security_events(instance=iid, since=time.time() - 7 * 86400, kinds=('epa_fail',), limit=5000)
-            mine = [e for e in evs if str(e.get('session') or (e.get('detail') or {}).get('case_id') or '') == user]
+            mine = [e for e in evs if str(e.get('session') or (e.get('detail') or {}).get('case_id') or '').lower() == user.lower()]
             if mine:
                 ips = {e.get('client_ip') for e in mine if e.get('client_ip')}
+                # nFactor logs the Case ID on its last line only: the other lines of the
+                # attempt (the failed check, the user) are the same address's, just before
+                mine += [e for e in evs if e not in mine and e.get('client_ip') in ips
+                         and any(abs(e['ts'] - m['ts']) <= 120 for m in mine)]
                 named = [e for e in db.get_security_events(instance=iid, since=min(e['ts'] for e in mine) - 3600,
                                                            until=max(e['ts'] for e in mine) + 3600,
                                                            kinds=('vpn_login', 'login', 'login_attempt', 'login_failed'), limit=5000)
@@ -3816,12 +3820,13 @@ def _epa_config(inst, iid, nitro=None):
         hit = _EPA_CFG.get(iid)
         if hit and time.time() - hit[0] < 600:
             return hit[1]
-    cfg = {'checks': [], 'logging': None, 'quarantine': []}
+    cfg = {'checks': [], 'logging': None, 'quarantine': [], 'syslog_debug': None}
     try:
         nitro = nitro or get_nitro('primary', inst)
         cfg['checks'] = epa.checks(nitro)
         if cfg['checks']:
             cfg['logging'] = epa.logging_on(nitro)
+            cfg['syslog_debug'] = _syslog_sends_debug(nitro)
         q = []
         for c in cfg['checks']:
             for k in ('quarantine_group', 'group'):
@@ -3835,6 +3840,22 @@ def _epa_config(inst, iid, nitro=None):
     with _EPA_CFG_LOCK:
         _EPA_CFG[iid] = (time.time(), cfg)
     return cfg
+
+def _syslog_sends_debug(nitro):
+    """The syslog action pointing at this dashboard: (its name, whether it sends
+    DEBUG lines), or None when there is none or it cannot be read."""
+    try:
+        acts = (nitro._get('/config/auditsyslogaction', custom_timeout=5) or {}).get('auditsyslogaction') or []
+    except Exception:
+        return None
+    mine = security.own_addresses()
+    for a in acts if isinstance(acts, list) else [acts]:
+        if not isinstance(a, dict) or str(a.get('serverip') or '') not in mine:
+            continue
+        lv = a.get('loglevel')
+        levels = {str(x).upper() for x in (lv if isinstance(lv, list) else str(lv or '').replace(',', ' ').split())}
+        return (str(a.get('name') or ''), bool(levels & {'ALL', 'DEBUG'}))
+    return None
 
 def _log_feed(iid):
     """How the NetScaler's log reaches this dashboard for an instance: syslog
@@ -3869,10 +3890,19 @@ def _session_notices(iid, epa_cfg, feed):
         if feed['audit_error']:
             msg += f' Its audit log could not be read either: {feed["audit_error"][:160]}'
         out.append({'level': 'warn' if feed['audit_ok'] else 'bad', 'text': msg})
-    if epa_cfg.get('checks') and epa_cfg.get('logging') is False:
+    kinds = {c.get('kind') for c in epa_cfg.get('checks') or []}
+    # classic checks (pre-authentication, session policy) log only with the client security log on
+    if kinds - {'nFactor EPA action'} and epa_cfg.get('logging') is False:
         out.append({'level': 'bad', 'text': (
             'Device checks (EPA) are configured but the Gateway does not log their failures, so a failed check '
             'leaves no row here. On the NetScaler: set vpn parameter -clientSecurityLog ON')})
+    # nFactor EPA writes its result at the DEBUG level
+    sd = epa_cfg.get('syslog_debug')
+    if 'nFactor EPA action' in kinds and sd and not sd[1]:
+        out.append({'level': 'warn', 'text': (
+            f'nFactor device checks write their result at the DEBUG level, and the syslog action "{sd[0]}" does not send '
+            'DEBUG here: a failed check reaches the dashboard only through the once-a-minute read of the last 256 audit '
+            f'lines. To receive every one: set audit syslogAction {sd[0]} -logLevel ALL')})
     return out
 
 def parse_dmy(text):
@@ -3890,7 +3920,7 @@ _MGMT_AUDIT_RE = re.compile(
 
 # Device-check (EPA) lines: "... Client_security_check "Failed - User not allowed to
 # login"" reads like a failed sign-in of a user called "not" - they are EPA rows instead.
-_EPA_LINE_RE = re.compile(r'\bCLISEC_|nfactor[_ ]epa', re.I)
+_EPA_LINE_RE = re.compile(r'\bCLISEC_|nfactor[_ ]epa|Client_security_expression|"epaMessage"', re.I)
 
 def _system_usernames(nitro):
     """Management account names, so their login events can be filtered out."""
@@ -4481,7 +4511,8 @@ def api_security_activity():
         'truncated': len(events) >= 50000,
         'receiver': {'port': recv['port'], 'listening': recv['listening'], 'error': recv['error'],
                      'from_this_instance': {ip: v for ip, v in recv['senders'].items() if ip in node_ips},
-                     'rejected': recv['rejected'], 'queue_dropped': recv['queue_dropped']},
+                     'rejected': recv['rejected'], 'queue_dropped': recv['queue_dropped'],
+                     'unrecognised': security.unrecognised(iid)},
         'poll_secs': security.POLL_SECS,
         # what the background read of each node found: the audit log refused, objects not allowed
         'poll': {ip: {'at': v['at'], 'audit': v['audit'], 'audit_error': v['audit_error'], 'denied': v['denied']}

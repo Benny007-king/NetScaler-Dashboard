@@ -106,13 +106,26 @@ def checks(nitro) -> list:
 # the user when the scan runs before the sign-in (see attempts()); a post-authentication
 # scan's lines do.
 #
+# nFactor EPA (an EPA factor in an authentication profile, e.g. LDAP and then the
+# check) writes generic "SSLVPN Message" lines instead, at the DEBUG level, whatever
+# clientSecurityLog says (NetScaler 14.1):
+#
+#   "[Client IP:Port - <ip>:<port>] - nFactor EPA:nFactor EPA: evaluating results, is epa_cancelled <0>, user: <dana>"
+#   "[Client IP:Port - <ip>:<port>] - User: dana - Client_security_expression "app_0_ANTIVIR_0_0_RTP_==_TRUE" -Client_security_check Fail"
+#   "[Client IP:Port - <ip>:<port>] - epas result: 2 for [69bf640a:bb01]#012"
+#   "[Client IP:Port - <ip>:<port>] - Updating plugin result as pluginstate2pluginresults<base64> -
+#       {"epaErrors":"","epaMessage":"Case ID : a7c95","type":"Failed"}#012 in DHT"
+#
+# The Case ID there is hexadecimal, and it is what the user's error page shows.
+#
 # Only these lines are EPA events. A Gateway LOGIN / LOGOUT / ICA line is never one,
 # even when its group list holds a group called "EPA-Failed" or "Quarantine".
 _SESSION_EVENTS = re.compile(r"^(LOGIN|LOGOUT|ICASTART|ICAEND\w*|TCPCONNSTAT|UDPFLOWSTAT|HTTPREQUEST|"
                              r"\w*RESOURCEACCESS\w*|REMOVE_SESSION\w*|CHANGEIP\w*|LOGIN_FAILED|\w*LOCK\w*)$", re.I)
 _FAILED = re.compile(r"\b(FAILED|FAIL|FAILURE|DENY|DENIED|QUARANTIN\w*|NOT\s+ALLOWED)\b", re.I)
 _PASSED = re.compile(r"\b(PASSED|SUCCESS(FUL)?|SUCCEEDED|ALLOW(ED)?)\b", re.I)
-_CASE = re.compile(r"\bCase\s*ID\s*:?\s*(\d+)", re.I)
+_CASE = re.compile(r"\bCase\s*ID\s*:?\s*((?=[0-9A-Fa-f]*\d)[0-9A-Fa-f]{3,16})\b", re.I)
+_CIP_PORT = re.compile(r"\bClient\s*IP\s*:\s*Port\s*-\s*\[?([0-9A-Fa-f:.]+?)\]?:\d+\]")   # "[Client IP:Port - ip:port]"
 _CIP = re.compile(r"\bClient[\s_]*IP\s*:?\s*([0-9A-Fa-f:.]{3,45}[0-9A-Fa-f])", re.I)
 _VS = re.compile(r"\bVserver\s*:?\s*([0-9A-Fa-f:.\[\]]+:\d+|\S+)", re.I)
 # "User: dana - ClientIP ..." (CLISEC_CHECK after the sign-in), "User dana: - ClientIP ..."
@@ -125,6 +138,10 @@ _SUMMARY_EXPR = re.compile(r'Client_security_expression\s*:?\s*"((?:\\"|[^"])*)"
 _SUMMARY_RES = re.compile(r'Client_security_check\s*:?\s*"((?:\\"|[^"])*)"', re.I)
 _ANY_EXPR = re.compile(r'(?:expression|expr|csecexpr)\s*[:=]?\s*"((?:\\"|[^"])+)"', re.I)
 _NF_REASON = re.compile(r"Reason\s*[:=]\s*(-?\d+)", re.I)
+# an nFactor EPA "Message" line: one of the forms above
+_NF_MESSAGE = re.compile(r"nFactor\s*EPA|Client_security_expression|\"epaMessage\"|epas\s+result", re.I)
+_CHECK_ANY = re.compile(r'Client_security_check\s*:?\s*(?:"((?:\\"|[^"])*)"|([A-Za-z][\w ]*?))\s*(?:#\d{3})?\s*$', re.I)
+_PLUGIN_JSON = re.compile(r"\{[^{}]*\"epaMessage\"[^{}]*\}")
 _CODE = re.compile(r"\(\s*(-?\d+)\s*\)")
 
 
@@ -143,12 +160,15 @@ def parse(module: str, event: str, body: str):
         return None
     low = text.lower()
     nfactor = "nfactor_epa" in low or "nfactor epa" in low or ("epa" in low and "quarantine group" in low)
-    if not (ev.startswith("CLISEC") or "EPA" in ev or "CSEC" in ev or nfactor):
+    message = ev == "MESSAGE" and bool(_NF_MESSAGE.search(text))
+    if not (ev.startswith("CLISEC") or "EPA" in ev or "CSEC" in ev or nfactor or message):
         return None
     if mod not in ("SSLVPN", "AAA", "AAATM", "EPA", "VPN", "NSAAA", "") and not nfactor:
         return None
+    if message:
+        return _nfactor_message(text)
     case = _CASE.search(text)
-    cip = _CIP.search(text)
+    cip = _CIP_PORT.search(text) or _CIP.search(text)
     vs = _VS.search(text)
     user = _USER.search(text)
     fields = {"case_id": case.group(1) if case else "", "vserver": vs.group(1).rstrip(",") if vs else ""}
@@ -197,6 +217,53 @@ def parse(module: str, event: str, body: str):
             "message": message[:1000], "fields": {k: v for k, v in fields.items() if v}}
 
 
+def known_line(text: str) -> bool:
+    """A device-check line, whether or not it is a failure."""
+    return bool(re.search(r"\bCLISEC_|nfactor[_ ]epa", text, re.I) or _NF_MESSAGE.search(text))
+
+
+def _event(fields, user, ip, message, etype="EPA"):
+    req = explain(fields.get("expression", ""))
+    if req:
+        fields["requires"] = "; ".join(req)
+    return {"kind": "epa_fail", "etype": etype, "username": user, "client_ip": ip, "url": fields.get("vserver", ""),
+            "session": fields.get("case_id", ""), "action": "failed", "message": message[:1000],
+            "fields": {k: v for k, v in fields.items() if v}}
+
+
+def _nfactor_message(text: str):
+    """An nFactor EPA "SSLVPN Message" line -> an event for a failure, else None."""
+    cipm = _CIP_PORT.search(text) or _CIP.search(text)
+    ip = cipm.group(1) if cipm else ""
+    um = _USER.search(text)
+    user = um.group(1).strip().rstrip(":") if um else ""
+    pj = _PLUGIN_JSON.search(text)
+    if pj:                                         # the result handed to the EPA plug-in (the user's page)
+        import json
+        try:
+            res = json.loads(pj.group(0))
+        except ValueError:
+            return None
+        kind = str(res.get("type") or "")
+        if not _FAILED.search(kind):
+            return None
+        case = _CASE.search(str(res.get("epaMessage") or ""))
+        errors = str(res.get("epaErrors") or "").strip()
+        fields = {"case_id": case.group(1).lower() if case else "", "result": kind + (f" - {errors}" if errors else ""),
+                  "step": "outcome"}
+        return _event(fields, user, ip, f"Device check {kind.lower()}" + (f": {errors}" if errors else ""), "NFACTOR_EPA_RESULT")
+    x = _SUMMARY_EXPR.search(text)
+    r = _CHECK_ANY.search(text)
+    if x and r:                                    # one check and its result
+        res = _clean_expr(r.group(1) if r.group(1) is not None else r.group(2))
+        if not _FAILED.search(res) and not re.search(r"\bFail", res, re.I):
+            return None
+        expr = _clean_expr(x.group(1))
+        fields = {"expression": expr, "result": res, "step": "scan"}
+        return _event(fields, user, ip, f"Failed check: {expr} - {res}", "NFACTOR_EPA_CHECK")
+    return None                                    # "evaluating results", "epas result": no verdict of their own
+
+
 def attempts(events, logins=()) -> list:
     """EPA failure events -> one entry per attempt (a Case ID, or one address within
     a minute), newest first: {when, case_id, client_ip, vserver, user, user_from,
@@ -236,6 +303,25 @@ def attempts(events, logins=()) -> list:
                 g["failed"].append(item)
         if len(g["lines"]) < 10 and e.get("raw"):
             g["lines"].append(str(e["raw"])[:600])
+    # nFactor writes the Case ID only on its last line: the lines of the same address
+    # within two minutes of it are the same attempt
+    for k in [k for k in groups if k[0] == "ip"]:
+        g = groups[k]
+        host = next((c for ck, c in groups.items() if ck[0] == "case" and c["client_ip"] and c["client_ip"] == g["client_ip"]
+                     and abs(c["when"] - g["when"]) <= 120), None)
+        if host is None:
+            continue
+        host["when"] = max(host["when"], g["when"])
+        host["vserver"] = host["vserver"] or g["vserver"]
+        if g["user"] and not host["user"]:
+            host["user"], host["user_from"] = g["user"], g["user_from"]
+        host["outcome"] = host["outcome"] or g["outcome"]
+        host["quarantined"] = host["quarantined"] or g["quarantined"]
+        for item in g["failed"]:
+            if not any(x["expression"] and x["expression"] == item["expression"] for x in host["failed"]):
+                host["failed"].append(item)
+        host["lines"] = sorted(set(host["lines"] + g["lines"]))[:10]
+        del groups[k]
     out = list(groups.values())
     for g in out:
         # the scan lines name the checks that failed; the outcome line only repeats

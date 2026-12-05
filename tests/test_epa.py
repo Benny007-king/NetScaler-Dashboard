@@ -178,7 +178,11 @@ base_data = fake.data
 fake.data = lambda: dict(base_data(), epaaction=[{"name": "EPA_Domain", "csecexpr": "sys_0_DOMAIN_SUFFIX_anyof_lab.local[COMMENT: Domain]",
                                                   "quarantinegroup": "Quarantine", "defaultepagroup": "EPA-OK"}],
                          vpnparameter={"sesstimeout": 30, "clientsecuritylog": "OFF"},
+                         vpnsessionaction=[{"name": "SA_Classic", "clientsecurity": "CLIENT.OS(win10) EXISTS"}],
+                         auditsyslogaction=[{"name": "Dashboard_Syslog_Action", "serverip": "192.0.2.99",
+                                             "loglevel": ["EMERGENCY", "ALERT", "CRITICAL", "ERROR", "WARNING", "NOTICE", "INFORMATIONAL"]}],
                          auditmessages=[{"value": v} for v in (PA_SCAN, PA_OUT, OUTCOME)])
+security.own_addresses = lambda: {"192.0.2.99"}
 app._EPA_CFG.clear()
 res = c.get("/api/user-sessions").get_json()
 rows = res["sessions"]
@@ -195,11 +199,55 @@ check(kim and "quarantine group Quarantine" in (kim[0]["detail"].get("epa_outcom
       "a session in the EPA quarantine group says the device check failed", kim and kim[0]["detail"])
 texts = " ".join(n["text"] for n in res.get("notices") or [])
 check("clientSecurityLog ON" in texts and "syslog" in texts,
-      "the Sessions tab says the Gateway does not log device checks, and that no syslog arrives", res.get("notices"))
+      "the Sessions tab says the Gateway does not log classic device checks, and that no syslog arrives", res.get("notices"))
+check("-logLevel ALL" in texts and "Dashboard_Syslog_Action" in texts,
+      "... and that nFactor device checks are written at DEBUG, which the syslog action here does not send", res.get("notices"))
 r = c.get("/api/troubleshoot/user?user=benny&ping=0").get_json()
 e = next((x for x in r["checks"] if x["id"] == "epa"), {})
 check(e.get("status") == "bad" and "CLIENT.SYSTEM.DOMAIN" in json.dumps(e.get("detail")),
       "the user card finds benny's failed check by his name - he never signed in, so there is no address to go by", e)
+
+# ------------------------------------------- nFactor EPA (an EPA factor after LDAP), NetScaler 14.1
+# The lines as the user's Gateway wrote them (addresses and names replaced): generic
+# "SSLVPN Message" lines, at DEBUG, with clientSecurityLog OFF; the Case ID is hex.
+def nf(sec, seq, body):
+    return f'Dec  5 08:12:54 ns-lx  {stamp(t - sec)} ns-gw01 0-PPE-0 : default SSLVPN Message {seq} 0 :  "{body}"'
+NF_LOGIN = nf(103, 2183049, 'AAAD API: sending login req to aaad for <rina>, factor <LDAP_and_Post_EPA_Auth>, auth type 4129, trans id 892609')
+NF_EVAL = nf(100, 2183054, '[Client IP:Port - 198.51.100.90:64324] - nFactor EPA:nFactor EPA: evaluating results, is epa_cancelled <0>, user: <rina>')
+NF_CHECK = nf(100, 2183055, '[Client IP:Port - 198.51.100.90:64324] - User: rina - Client_security_expression "app_0_ANTIVIR_0_0_RTP_==_TRUE" -Client_security_check Fail')
+NF_CODE = nf(100, 2183057, '[Client IP:Port - 198.51.100.90:64324] - epas result: 2 for [69bf640a:bb01]#012')
+NF_RESULT = nf(99, 2183058, '[Client IP:Port - 198.51.100.90:64325] - Updating plugin result as pluginstate2pluginresultseyJlcGFFcnJvcnMiOiIiLCJlcGFNZXNzYWdlIjoiQ2FzZSBJRCA6IGE3Yzk1IiwidHlwZSI6IkZhaWxlZCJ9Cg== - {"epaErrors":"","epaMessage":"Case ID : a7c95","type":"Failed"}#012 in DHT')
+ev = security.parse_line(NF_CHECK)
+check(ev and ev["kind"] == "epa_fail" and ev["username"] == "rina" and ev["client_ip"] == "198.51.100.90"
+      and ev["fields"].get("expression") == "app_0_ANTIVIR_0_0_RTP_==_TRUE" and ev["fields"].get("result") == "Fail",
+      "nFactor: the failed check, its user and address from a 'Message' line", ev)
+ev = security.parse_line(NF_RESULT)
+check(ev and ev["session"] == "a7c95" and ev["fields"].get("result") == "Failed", "nFactor: the verdict and the hexadecimal Case ID", ev)
+check(all(security.parse_line(x) is None for x in (NF_EVAL, NF_CODE)), "nFactor: the steps without a verdict are no events")
+for i, line in enumerate((NF_LOGIN, NF_EVAL, NF_CHECK, NF_CODE, NF_RESULT)):
+    ev = security.parse_line(line)
+    if ev:
+        row = security.make_row(ev, iid, "primary")
+        row["ev_key"] = f"nf{i}"
+        app.db.add_security_events([row])
+rows = c.get("/api/user-sessions").get_json()["sessions"]
+rina = [r for r in rows if r["type"] == "Device check (EPA)" and r["user"] == "rina"]
+rd = rina[0]["detail"] if rina else {}
+check(len(rina) == 1 and rd.get("epa_case_id") == "a7c95" and rd.get("epa_outcome") == "Failed"
+      and [x["check"] for x in rd.get("epa_checks", [])] == ["app_0_ANTIVIR_0_0_RTP_==_TRUE"]
+      and "real-time protection" in json.dumps(rd.get("epa_checks")),
+      "the failed nFactor check is one row: rina, case a7c95, the check and what the computer needs", rina)
+r = c.get("/api/troubleshoot/user?user=A7C95&ping=0").get_json()
+check(r.get("user") == "rina" and r.get("case_id") == "a7c95", "the hexadecimal case ID from the error page finds rina", (r.get("user"), r.get("case_id")))
+e = next((x for x in r["checks"] if x["id"] == "epa"), {})
+check(e.get("status") == "bad" and "a7c95" in e.get("summary", ""), "... and her card shows the failed check", e.get("summary"))
+# lines nobody recognises are kept (and shown on the Security tab); EPA steps are not among them
+for line in (NF_LOGIN, NF_EVAL, NF_CODE):
+    security.note_unrecognised(iid, line, "audit log")
+security.note_unrecognised(iid, NF_LOGIN, "audit log")              # read again a minute later: once
+act = c.get("/api/security/activity?range=1h").get_json()
+unk = act["receiver"].get("unrecognised") or []
+check(len(unk) == 1 and "AAAD API" in unk[0]["line"], "an unrecognised sign-in line is listed once; EPA steps are not", unk)
 
 # a node given by host name: its syslog is still taken (it arrives from the name's address)
 check(app._syslog_sender("127.0.0.1") is None, "a sender that is no node is refused")
