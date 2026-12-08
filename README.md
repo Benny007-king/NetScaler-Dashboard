@@ -14,7 +14,7 @@ The dashboard ships as a **virtual appliance**: a minimal Linux VM with Docker a
 
 | | File | What to do with it |
 |---|---|---|
-| **First-time install** | `netscaler-dashboard-appliance-<version>.ova` | Import into VMware ESXi / Workstation / Fusion or VirtualBox and power on. The console shows the address to browse to. |
+| **First-time install** | `netscaler-dashboard-appliance-<version>.ova` | Import into VMware ESXi / Workstation / Fusion, Nutanix AHV (Prism Central: upload the OVA, deploy as VM) or VirtualBox and power on. The console shows the address to browse to. |
 | **Upgrade** | `netscaler-dashboard-upgrade-<version>.nsu` | Upload in **Settings → Software & Upgrade**. Configuration is kept; a version that fails to start is rolled back automatically. |
 
 Both are attached to every [GitHub Release](https://github.com/Benny007-king/NetScaler-Dashboard/releases/latest), with a `SHA256SUMS` file. Full guide: **https://net-scaler-dashboard-web.vercel.app/docs.html**
