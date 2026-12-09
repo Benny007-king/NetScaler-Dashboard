@@ -167,7 +167,9 @@ for pkg in cloud-init cloud-guest-utils cloud-initramfs-growroot netplan.io ifup
 done
 rm -rf /etc/cloud /var/lib/cloud /etc/netplan /etc/network/interfaces.d
 
-pkgs="docker.io jq curl ca-certificates sudo iproute2 less nano open-vm-tools systemd-resolved systemd-timesyncd unattended-upgrades"
+# open-vm-tools for VMware, qemu-guest-agent for Proxmox / QEMU-KVM: each runs
+# only on its own hypervisor (the agent starts when its virtio channel appears).
+pkgs="docker.io jq curl ca-certificates sudo iproute2 less nano open-vm-tools qemu-guest-agent systemd-resolved systemd-timesyncd unattended-upgrades"
 apt-cache show docker-cli >/dev/null 2>&1 && pkgs="$pkgs docker-cli"    # split out of docker.io in newer Debian
 $APT install --no-install-recommends $pkgs >/dev/null
 $APT autoremove --purge >/dev/null
@@ -204,14 +206,20 @@ ln -sf /usr/share/zoneinfo/Asia/Jerusalem /etc/localtime
 echo Asia/Jerusalem > /etc/timezone
 
 # --- every common virtual disk controller must be in the initramfs ----------
+# VMware (mptspi, vmw_pvscsi), SATA (ahci), and Proxmox/QEMU-KVM: VirtIO SCSI
+# and block, and the LSI 53C895A that Proxmox gives an imported OVA (sym53c8xx).
+# A driver built into the kernel counts as present.
 # (the listing goes to a file first: `grep -q` on a pipe ends it early, which
 #  `pipefail` would report as a failure even though the module was found)
 has_drivers() {
-  local k
+  local k kver
   for k in /boot/initrd.img-*; do
+    kver=${k#/boot/initrd.img-}
     lsinitramfs "$k" > /tmp/initramfs.list
-    for mod in mptspi vmw_pvscsi ahci sd_mod; do
-      grep -q "/$mod\.ko" /tmp/initramfs.list || { echo "  $(basename "$k") lacks $mod"; return 1; }
+    for mod in mptspi vmw_pvscsi ahci sd_mod virtio_scsi virtio_blk virtio_pci sym53c8xx; do
+      grep -q "/$mod\.ko" /tmp/initramfs.list \
+        || grep -q "/$mod\.ko\$" "/lib/modules/$kver/modules.builtin" 2>/dev/null \
+        || { echo "  $(basename "$k") lacks $mod"; return 1; }
     done
   done
 }
@@ -222,9 +230,11 @@ if ! has_drivers; then
   update-initramfs -u -k all >/dev/null
   has_drivers || { echo "the initramfs still lacks a disk driver" >&2; exit 1; }
 fi
-for mod in e1000 vmxnet3; do
-  find /lib/modules -name "$mod.ko*" | grep -q . || { echo "kernel module $mod is missing" >&2; exit 1; }
+for mod in e1000 vmxnet3 virtio_net; do
+  find /lib/modules -name "$mod.ko*" | grep -q . || grep -qs "/$mod\.ko\$" /lib/modules/*/modules.builtin \
+    || { echo "kernel module $mod is missing" >&2; exit 1; }
 done
+[ -x /usr/sbin/qemu-ga ] || { echo "qemu-guest-agent is missing from the image" >&2; exit 1; }
 
 systemctl enable systemd-networkd systemd-resolved systemd-timesyncd docker open-vm-tools >/dev/null 2>&1
 CHROOT

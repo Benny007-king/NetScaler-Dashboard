@@ -4,7 +4,8 @@
 #
 # It boots the real OVA in QEMU and checks what an administrator would do:
 #   1. the OVA is a well-formed package and its manifest checksums hold
-#   2. the appliance boots and the dashboard answers on HTTPS
+#   2. the appliance boots and the dashboard answers on HTTPS; the new release
+#      boots on Proxmox-style VirtIO hardware and its QEMU guest agent answers
 #   3. first sign-in (admin/admin -> forced password change) works
 #   4. a junk upload is refused
 #   5. uploading the .nsu performs a real upgrade through the host agent
@@ -73,11 +74,25 @@ tar -xf "$BOOT_OVA" -C "$WORK/boot"
 qemu-img convert -O qcow2 "$WORK"/boot/*.vmdk "$WORK/disk.qcow2"
 accel="tcg,thread=multi"; [ -w /dev/kvm ] && accel=kvm
 echo "   accelerator: $accel"
+# The new release boots on the hardware Proxmox VE gives a VM - VirtIO SCSI,
+# a VirtIO network card and the QEMU guest agent's channel; the upgrade test
+# boots the older release on SATA and an E1000 card, as the OVA describes.
+if [ "$BOOT_VERSION" = "$VERSION" ]; then
+  hw="Proxmox-style: VirtIO SCSI, VirtIO network, guest agent channel"
+  disk=(-device virtio-scsi-pci,id=scsi0 -device scsi-hd,drive=d0,bus=scsi0.0)
+  nic=virtio-net-pci
+  qga=(-chardev "socket,id=qga0,path=$WORK/qga.sock,server=on,wait=off" -device virtio-serial-pci
+       -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0)
+else
+  hw="SATA disk, E1000 network"
+  disk=(-device ide-hd,drive=d0,bus=ide.0); nic=e1000; qga=()
+fi
+echo "   hardware: $hw"
 qemu-system-x86_64 -machine q35 -accel "$accel" -cpu max -smp 4 -m 2048 \
-  -drive "file=$WORK/disk.qcow2,if=none,id=d0,format=qcow2" -device ide-hd,drive=d0,bus=ide.0 \
-  -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=udp:127.0.0.1:5514-:514,hostfwd=tcp:127.0.0.1:5514-:514" -device e1000,netdev=n0 \
+  -drive "file=$WORK/disk.qcow2,if=none,id=d0,format=qcow2" "${disk[@]}" \
+  -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=udp:127.0.0.1:5514-:514,hostfwd=tcp:127.0.0.1:5514-:514" -device "$nic,netdev=n0" \
   -chardev "socket,id=ser0,path=$WORK/serial.sock,server=on,wait=off,logfile=$WORK/serial.log" -serial chardev:ser0 \
-  -display none -daemonize -pidfile "$WORK/qemu.pid"
+  "${qga[@]}" -display none -daemonize -pidfile "$WORK/qemu.pid"
 
 running_version() { curl -ks --max-time 5 "$BASE/healthz" 2>/dev/null | jq -r '.version // empty' 2>/dev/null || true; }
 wait_version() {   # wait_version <version> <seconds>
@@ -100,6 +115,23 @@ done
 [ -n "$banner" ] || die "the console login screen does not show the appliance banner with its address"
 grep -q 'First login' "$WORK/serial.log" || die "the console login screen does not show the first-login hint"
 pass "console login screen shows the banner, the address the appliance was given and the first-login hint"
+
+# What Proxmox asks the guest agent: is it there, which addresses, which OS - and
+# what it must not be allowed to do (run commands, touch files).
+if [ "${#qga[@]}" -gt 0 ]; then
+  ask() { python3 "$SRC/appliance/qga.py" "$WORK/qga.sock" "$@"; }
+  ok=""; for _ in $(seq 30); do ask guest-ping 2>/dev/null | jq -e 'has("return")' >/dev/null && { ok=1; break; }; sleep 4; done
+  [ -n "$ok" ] || die "the QEMU guest agent does not answer on its virtio channel"
+  ask guest-network-get-interfaces | jq -e '[.return[]."ip-addresses"[]?."ip-address"] | index("10.0.2.15")' >/dev/null \
+    || die "the guest agent does not report the address 10.0.2.15: $(ask guest-network-get-interfaces)"
+  os=$(ask guest-get-osinfo | jq -r '.return."pretty-name" // empty')
+  [ -n "$os" ] || die "the guest agent does not report the operating system"
+  r=$(ask guest-exec '{"path":"/bin/true"}')
+  jq -e '.error.desc | test("disabled")' <<<"$r" >/dev/null || die "the guest agent runs commands for the hypervisor: $r"
+  r=$(ask guest-file-open '{"path":"/etc/shadow"}')
+  jq -e '.error.desc | test("disabled")' <<<"$r" >/dev/null || die "the guest agent opens files for the hypervisor: $r"
+  pass "guest agent answers (address 10.0.2.15, $os); running commands and file access are refused"
+fi
 
 # ------------------------------------------------------------------ 3. sign-in
 step "3. First sign-in"

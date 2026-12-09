@@ -6,6 +6,27 @@ Versioning: **major.minor.patch**, starting at `1.0.0`.
 
 Each release is tagged in git as `vX.Y.Z`.
 
+## 1.33.0
+**Proxmox VE**
+- The appliance runs on Proxmox VE 8.2 and later: put the OVA on a storage with
+  the *Import* content type and import it (or `qm importovf` on older versions).
+- The QEMU guest agent is in the image. With **Options → QEMU Guest Agent**
+  turned on, Proxmox shows the appliance's address, shuts it down cleanly and
+  freezes its file systems for consistent backups. It starts only when the VM
+  has the agent's channel, so nothing changes on VMware, Nutanix or VirtualBox.
+- The agent may not run commands, open files, or change passwords or SSH keys
+  (`/etc/qemu/qemu-ga.conf`): the appliance is still managed only from its
+  console menu and the dashboard.
+- The initramfs is checked for the VirtIO SCSI / block drivers and the LSI
+  53C895A driver Proxmox gives an imported OVA, as it already was for VMware's.
+- The release test boots the new OVA on Proxmox-style hardware (VirtIO SCSI,
+  VirtIO network, the agent's channel) and asks the agent for the address and
+  the OS, and checks it refuses to run a command or open a file. The upgrade
+  test still boots the previous release on SATA and E1000.
+- An appliance upgraded with the `.nsu` gets the agent's settings but not the
+  agent itself (no packages are installed by an upgrade); deploy the 1.33.0 OVA
+  for it.
+
 ## 1.32.1
 **Failed nFactor device checks (an EPA factor, e.g. LDAP and then EPA)**
 - nFactor EPA does not write `CLISEC_*` lines: it writes generic

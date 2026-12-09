@@ -14,7 +14,7 @@ The dashboard ships as a **virtual appliance**: a minimal Linux VM with Docker a
 
 | | File | What to do with it |
 |---|---|---|
-| **First-time install** | `netscaler-dashboard-appliance-<version>.ova` | Import into VMware ESXi / Workstation / Fusion, Nutanix AHV (Prism Central: upload the OVA, deploy as VM) or VirtualBox and power on. The console shows the address to browse to. |
+| **First-time install** | `netscaler-dashboard-appliance-<version>.ova` | Import into VMware ESXi / Workstation / Fusion, Nutanix AHV (Prism Central: upload the OVA, deploy as VM), Proxmox VE 8.2+ (a storage with the *Import* content type: upload the OVA, then Import) or VirtualBox and power on. The console shows the address to browse to. |
 | **Upgrade** | `netscaler-dashboard-upgrade-<version>.nsu` | Upload in **Settings → Software & Upgrade**. Configuration is kept; a version that fails to start is rolled back automatically. |
 
 Both are attached to every [GitHub Release](https://github.com/Benny007-king/NetScaler-Dashboard/releases/latest), with a `SHA256SUMS` file. Full guide: **https://net-scaler-dashboard-web.vercel.app/docs.html**
@@ -22,6 +22,7 @@ Both are attached to every [GitHub Release](https://github.com/Benny007-king/Net
 - VM defaults: 2 vCPU · 2 GB RAM · 16 GB thin disk · DHCP (a static address is set from the console menu).
 - Neither the appliance nor the browser needs internet access: the pages load everything from the appliance itself.
 - Times are shown in the appliance's time zone - Asia/Jerusalem until you choose another under **Time zone** on the console menu.
+- On Proxmox VE, choose **VirtIO SCSI single** and a **VirtIO** network card in the import's *Advanced* tab, and turn on **Options → QEMU Guest Agent**: Proxmox then shows the appliance's address, shuts it down cleanly and freezes its file systems for backups. The agent may not run commands or read and write files in the appliance.
 - Web sign-in `admin` / `admin`, console sign-in `nsadmin` / `nsadmin` — both must be changed at first use. SSH is off until enabled from the console.
 
 ---
@@ -372,6 +373,7 @@ VM (Debian 13, minimal)
  ├─ ns-dns.path/.service   applies the DNS servers set in Settings → Network & DNS
  ├─ ns-console             menu on the VM console: network, hostname, time zone, SSH, web-admin reset
  ├─ ns-issue.service       keeps the address on the console login screen current
+ ├─ qemu-guest-agent       Proxmox / QEMU-KVM only: address, shutdown, backup freeze (no commands, no files)
  └─ /var/lib/ns-dashboard/data   config, LDAP, history DB, certificates - never part of an upgrade
 ```
 
@@ -385,7 +387,7 @@ VM (Debian 13, minimal)
 
 ```bash
 appliance/build.sh         # -> dist/*.ova, dist/*.nsu, dist/SHA256SUMS   (needs only Docker)
-appliance/smoke-test.sh    # boots the OVA in QEMU: first sign-in, upgrade by upload, external database, forced rollback, console menu
+appliance/smoke-test.sh    # boots the OVA in QEMU on Proxmox-style VirtIO hardware: guest agent, first sign-in, upgrade by upload, external database, forced rollback, console menu
 FROM_OVA=old.ova appliance/smoke-test.sh   # the same, but boots an older release and upgrades it to this build
 ```
 

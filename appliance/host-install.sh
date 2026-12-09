@@ -42,6 +42,7 @@ put 0644 etc/systemd/network/20-ns-dhcp.network
 put 0644 etc/systemd/network/10-ns-static.network.d/40-ns-local-domain.conf
 put 0644 etc/systemd/journald.conf.d/ns-appliance.conf
 put 0644 etc/docker/daemon.json
+put 0644 etc/qemu/qemu-ga.conf                    # 1.33.0: what the hypervisor's guest agent may do
 put 0644 etc/issue
 put 0440 etc/sudoers.d/ns-appliance
 put 0644 etc/profile.d/ns-console.sh
